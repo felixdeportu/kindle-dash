@@ -347,28 +347,11 @@ def render(data, now, size):
         d.text((xr2, y0 + S(50)), "sin datos de LUMA", font=sf, fill=0)
     d.line([M, S(1125), W - M, S(1125)], fill=0, width=S(6))
 
-    # ---- quote of the day
-    if data.get("quote"):
-        texto, _, autor = data["quote"].partition(" — ")
-        size_q = 44
-        while True:
-            qf = f(FONT_B if size_q < 44 else FONT, S(size_q))
-            lines = wrap(d, f"“{texto.strip()}”", qf, W - 2 * M)
-            if len(lines) * size_q * 1.3 + 60 <= (H / s) - 1190 or size_q <= 28:
-                break
-            size_q -= 2
-        qf = f(FONT, S(size_q))
-        y = S(1145)
-        for l in lines:
-            d.text((M, y), l, font=qf, fill=0)
-            y += S(size_q * 1.3)
-        if autor:
-            af = f(FONT_B, S(34))
-            d.text((W - M - d.textlength("— " + autor, font=af), y + S(14)), "— " + autor, font=af, fill=0)
+    # ---- data credits (required by Open-Meteo / CAMS), then trim the empty bottom
     ff = f(FONT, S(20))
     foot = "Datos: Open-Meteo · CAMS · LUMA"
-    d.text((W - M - d.textlength(foot, font=ff), H - S(34)), foot, font=ff, fill=0)
-    return img
+    d.text((W - M - d.textlength(foot, font=ff), S(1140)), foot, font=ff, fill=0)
+    return img.crop((0, 0, W, min(H, S(1180))))
 
 
 if __name__ == "__main__":
