@@ -10,19 +10,14 @@ on:
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: kindle-page
   cancel-in-progress: true
 
 jobs:
   publish:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -42,21 +37,14 @@ jobs:
           mkdir -p site
           cp -r page/. site/
           python kindle_dash.py --model "${{ vars.DASH_MODEL || 'pw1' }}" --out site/weather.png
-      - name: Copy to Surge (plain http:// for the Kindle)
+      - name: Publish to Surge (plain http:// for the Kindle)
         env:
           SURGE_LOGIN: ${{ secrets.SURGE_LOGIN }}
           SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
           SURGE_DOMAIN: ${{ vars.SURGE_DOMAIN }}
         run: |
-          if [ -z "$SURGE_TOKEN" ] || [ -z "$SURGE_DOMAIN" ]; then echo "Surge not set up, skipping"; exit 0; fi
           npx --yes surge ./site "$SURGE_DOMAIN"
-          # serve both http and https (the Kindle needs http)
           npx --yes surge "$SURGE_DOMAIN" config --force null || echo "could not change http setting"
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
-      - id: deploy
-        uses: actions/deploy-pages@v4
 
   # GitHub pauses schedules in public repos after 60 days without a commit.
   keepalive:
