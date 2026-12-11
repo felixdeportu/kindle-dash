@@ -61,13 +61,13 @@ def f(path, size):
 
 # ---------------- data ----------------
 def demo_data(now):
-    days = [(now + dt.timedelta(days=i)) for i in range(5)]
+    days = [(now + dt.timedelta(days=i)) for i in range(6)]
     return {
         "temp": 81, "feels": 86, "code": 2, "humidity": 74, "wind": 12,
         "hourly": [(now.replace(minute=0) + dt.timedelta(hours=h), t, p) for h, t, p in
                    zip(range(0, 12, 2), [81, 83, 84, 82, 79, 77], [10, 20, 60, 40, 10, 5])],
         "daily": [(d, hi, lo, c) for d, hi, lo, c in
-                  zip(days, [84, 85, 83, 86, 84], [74, 75, 74, 76, 75], [2, 80, 63, 0, 1])],
+                  zip(days, [84, 85, 83, 86, 84, 85], [74, 75, 74, 76, 75, 74], [2, 80, 63, 0, 1, 3])],
         "events": [("9:00 am", "Dentista — Dra. Rivera"), ("12:30 pm", "Almuerzo con Ana"),
                    ("Mañana", "Recogido de basura"), ("dom", "Cena familiar")],
         "quote": "Poco a poco se anda lejos. — Refrán",
@@ -81,7 +81,7 @@ def live_data(now):
         "current": "temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,wind_speed_10m",
         "hourly": "temperature_2m,precipitation_probability",
         "daily": "temperature_2m_max,temperature_2m_min,weather_code",
-        "timezone": "auto", "forecast_days": 5}).json()
+        "timezone": "auto", "forecast_days": 6}).json()
     c = w["current"]
     hrs = [(dt.datetime.fromisoformat(t), round(tt), p) for t, tt, p in
            zip(w["hourly"]["time"], w["hourly"]["temperature_2m"],
@@ -184,104 +184,74 @@ def wrap(d, text, font, width):
 
 
 def render(data, now, size):
+    """Bold, high-contrast layout: date, today (now / min / max), next 5 days, quote."""
     W, H = size
-    s = W / 1072                          # scale everything off the PW3/4 layout
+    s = W / 1072                          # everything is laid out for 1072 wide and scaled
     S = lambda v: int(v * s)
     img = Image.new("L", (W, H), 255)
     d = ImageDraw.Draw(img)
-    M = S(64)
+    M = S(60)
 
-    # header: date + time
-    d.text((M, S(56)), DIAS[now.weekday()].upper(), font=f(FONT_B, S(34)), fill=0)
-    d.text((M, S(104)), f"{now.day} de {MESES[now.month - 1]}", font=f(FONT_L, S(78)), fill=0)
+    def center(txt, fnt, cx, y, fill=0):
+        d.text((cx - d.textlength(txt, font=fnt) / 2, y), txt, font=fnt, fill=fill)
+
+    # ---- header: day, date, time
+    d.text((M, S(50)), DIAS[now.weekday()].upper(), font=f(FONT_B, S(44)), fill=0)
+    d.text((M, S(104)), f"{now.day} de {MESES[now.month - 1]}", font=f(FONT_B, S(76)), fill=0)
+    tf = f(FONT_B, S(44))
     tstr = hora(now, True)
-    tf = f(FONT, S(40))
-    d.text((W - M - d.textlength(tstr, font=tf), S(64)), tstr, font=tf, fill=0)
-    upd = "actualizado " + hora(now, True)
-    sf = f(FONT, S(22))
-    d.text((W - M - d.textlength(upd, font=sf), S(116)), upd, font=sf, fill=110)
-    d.line([M, S(236), W - M, S(236)], fill=0, width=S(4))
+    d.text((W - M - d.textlength(tstr, font=tf), S(54)), tstr, font=tf, fill=0)
+    d.line([M, S(220), W - M, S(220)], fill=0, width=S(6))
 
-    # current weather
-    desc, kind = WMO.get(data["code"], ("—", "cloud"))
-    icon(d, kind, M + S(120), S(390), S(120), w=S(6))
-    unit = "°"
-    d.text((M + S(290), S(270)), f"{data['temp']}{unit}", font=f(FONT_L, S(190)), fill=0)
-    x2 = M + S(690)
-    dfont = f(FONT_B, S(34))
-    dlines = wrap(d, desc, dfont, W - M - x2)
-    if len(dlines) > 2:
-        dfont = f(FONT_B, S(28)); dlines = wrap(d, desc, dfont, W - M - x2)[:2]
-    for i, line in enumerate(dlines):
-        d.text((x2, S(300 + i * 40)), line, font=dfont, fill=0)
-    dy = 40 * (len(dlines) - 1)
-    small = f(FONT, S(28))
-    for i, line in enumerate([f"Sensación {data['feels']}{unit}", f"Humedad {data['humidity']}%",
-                              f"Viento {data['wind']} mph", PLACE]):
-        d.text((x2, S(354 + dy + i * 40)), line, font=small, fill=60 if i == 3 else 0)
+    # ---- today: icon, current temp, max / min
+    today = data["daily"][0]
+    _, hi, lo, _ = today
+    kind = WMO.get(data["code"], ("", "cloud"))[1]
+    icon(d, kind, M + S(120), S(380), S(130), w=S(9))
+    mf = f(FONT_B, S(60))
+    lab = f(FONT_B, S(30))
+    xr = W - M - S(210)
+    ttxt = f"{data['temp']}°"
+    bsize = 210
+    while bsize > 100 and d.textlength(ttxt, font=f(FONT_B, S(bsize))) > xr - S(30) - (M + S(270)):
+        bsize -= 5
+    big = f(FONT_B, S(bsize))
+    d.text((M + S(270), S(250) + S((210 - bsize) * 0.6)), ttxt, font=big, fill=0)
+    d.text((xr, S(270)), "MÁX", font=lab, fill=0)
+    d.text((xr, S(305)), f"{hi}°", font=mf, fill=0)
+    d.text((xr, S(395)), "MÍN", font=lab, fill=0)
+    d.text((xr, S(430)), f"{lo}°", font=mf, fill=0)
+    d.line([M, S(540), W - M, S(540)], fill=0, width=S(6))
 
-    # hourly strip
-    y0 = S(560)
-    colw = (W - 2 * M) / len(data["hourly"])
-    for i, (t, temp, p) in enumerate(data["hourly"]):
+    # ---- next days
+    nxt = data["daily"][1:6]
+    colw = (W - 2 * M) / max(len(nxt), 1)
+    for i, (day, dhi, dlo, code) in enumerate(nxt):
         cx = M + colw * (i + 0.5)
-        lab = hora(t)
-        for txt, fnt, yy, col in [(lab, f(FONT, S(26)), y0, 80),
-                                  (f"{temp}°", f(FONT_B, S(38)), y0 + S(40), 0)]:
-            d.text((cx - d.textlength(txt, font=fnt) / 2, yy), txt, font=fnt, fill=col)
-        # rain-chance bar
-        bh = S(70)
-        bx0, bx1 = cx - S(22), cx + S(22)
-        by = y0 + S(100)
-        d.rectangle([bx0, by, bx1, by + bh], outline=0, width=S(2))
-        if p:
-            d.rectangle([bx0, by + bh - bh * p / 100, bx1, by + bh], fill=0)
-        pt = f"{p}%"
-        d.text((cx - d.textlength(pt, font=f(FONT, S(22))) / 2, by + bh + S(8)), pt,
-               font=f(FONT, S(22)), fill=80)
-    d.line([M, S(800), W - M, S(800)], fill=0, width=S(2))
+        center(DIAS_CORTO[day.weekday()].upper(), f(FONT_B, S(38)), cx, S(570))
+        icon(d, WMO.get(code, ("", "cloud"))[1], cx, S(700), S(70), w=S(6))
+        center(f"{dhi}°", f(FONT_B, S(46)), cx, S(790))
+        center(f"{dlo}°", f(FONT_B, S(36)), cx, S(848), fill=70)
+    d.line([M, S(915), W - M, S(915)], fill=0, width=S(6))
 
-    # 5-day
-    y1 = S(825)
-    colw = (W - 2 * M) / len(data["daily"])
-    for i, (day, hi, lo, code) in enumerate(data["daily"]):
-        cx = M + colw * (i + 0.5)
-        lab = "Hoy" if i == 0 else DIAS_CORTO[day.weekday()]
-        fb = f(FONT_B, S(28))
-        d.text((cx - d.textlength(lab, font=fb) / 2, y1), lab, font=fb, fill=0)
-        icon(d, WMO.get(code, ("", "cloud"))[1], cx, y1 + S(95), S(52), w=S(3))
-        hl = f"{hi}° / {lo}°"
-        d.text((cx - d.textlength(hl, font=small) / 2, y1 + S(165)), hl, font=small, fill=0)
-    d.line([M, S(1040), W - M, S(1040)], fill=0, width=S(2))
-
-    # agenda
-    y2 = S(1062)
-    if data["events"] is None:          # no calendar connected: just the saying, bigger
-        if data.get("quote"):
-            qf = f(FONT_L, S(40))
-            texto, _, autor = data["quote"].partition(" — ")
-            lines = wrap(d, f"“{texto.strip()}”", qf, W - 2 * M)[:4]
-            for i, l in enumerate(lines):
-                d.text((M, y2 + S(30) + i * S(56)), l, font=qf, fill=40)
-            if autor:
-                af = f(FONT_B, S(28))
-                d.text((W - M - d.textlength("— " + autor, font=af), y2 + S(40) + len(lines) * S(56)),
-                       "— " + autor, font=af, fill=60)
-        return img
-    d.text((M, y2), "PRÓXIMO", font=f(FONT_B, S(26)), fill=0)
-    ef, eb = f(FONT, S(32)), f(FONT_B, S(30))
-    events = data["events"] or [("", "Nada programado")]
-    for i, (when, what) in enumerate(events[:4]):
-        yy = y2 + S(48) + i * S(52)
-        d.text((M, yy), when, font=eb, fill=0)
-        d.text((M + S(200), yy), what, font=ef, fill=0)
-
-    # footer quote
+    # ---- quote of the day
     if data.get("quote"):
-        qf = f(FONT_L, S(26))
-        lines = wrap(d, f"“{data['quote']}”", qf, W - 2 * M)[:2]
-        for i, l in enumerate(lines):
-            d.text((M, H - S(110) + i * S(36)), l, font=qf, fill=60)
+        texto, _, autor = data["quote"].partition(" — ")
+        size_q = 50
+        while True:
+            qf = f(FONT_B if size_q < 44 else FONT, S(size_q))
+            lines = wrap(d, f"“{texto.strip()}”", qf, W - 2 * M)
+            if len(lines) * size_q * 1.3 + 60 <= (H / s) - 960 or size_q <= 30:
+                break
+            size_q -= 2
+        qf = f(FONT, S(size_q))
+        y = S(950)
+        for l in lines:
+            d.text((M, y), l, font=qf, fill=0)
+            y += S(size_q * 1.3)
+        if autor:
+            af = f(FONT_B, S(34))
+            d.text((W - M - d.textlength("— " + autor, font=af), y + S(14)), "— " + autor, font=af, fill=0)
     return img
 
 
