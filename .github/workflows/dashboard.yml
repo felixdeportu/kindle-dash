@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]          # publishes right away when you edit a file
   schedule:
-    - cron: "*/30 * * * *"    # redraws the weather every 30 min
+    - cron: "7,22,37,52 * * * *"  # every 15 min, off the busy :00/:30 marks
     - cron: "17 12 1 * *"     # monthly keep-alive (see last job)
   workflow_dispatch: {}
 
