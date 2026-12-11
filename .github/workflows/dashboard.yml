@@ -42,6 +42,16 @@ jobs:
           mkdir -p site
           cp -r page/. site/
           python kindle_dash.py --model "${{ vars.DASH_MODEL || 'pw1' }}" --out site/weather.png
+      - name: Copy to Surge (plain http:// for the Kindle)
+        env:
+          SURGE_LOGIN: ${{ secrets.SURGE_LOGIN }}
+          SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
+          SURGE_DOMAIN: ${{ vars.SURGE_DOMAIN }}
+        run: |
+          if [ -z "$SURGE_TOKEN" ] || [ -z "$SURGE_DOMAIN" ]; then echo "Surge not set up, skipping"; exit 0; fi
+          npx --yes surge ./site "$SURGE_DOMAIN"
+          # serve both http and https (the Kindle needs http)
+          npx --yes surge "$SURGE_DOMAIN" config --force null || echo "could not change http setting"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
