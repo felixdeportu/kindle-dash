@@ -56,6 +56,50 @@ def hora(t, minutos=False):
     return f"{h}:{t.minute:02d} {suf}" if minutos else f"{h} {suf}"
 
 
+def day_kind(code, prob, cloud):
+    """The day's main condition: rain only if the chance is 30% or more, otherwise by clouds."""
+    if prob is not None and prob >= 30:
+        return "storm" if code in (95, 96, 99) else "rain"
+    if cloud is not None:
+        return "sun" if cloud < 30 else "partly" if cloud < 70 else "cloud"
+    kind = WMO.get(code, ("", "cloud"))[1]
+    return "partly" if kind in ("rain", "storm") else kind
+
+
+def aqi_level(v):
+    """0-5, the six US EPA categories."""
+    for i, lim in enumerate([50, 100, 150, 200, 300]):
+        if v <= lim:
+            return i
+    return 5
+
+
+def air_icon(d, level, cx, cy, r, w):
+    """Face that gets worse with the air: smile, neutral, frown, sad, mask, dark mask."""
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=0, width=w, fill=0 if level == 5 else 255)
+    ink = 255 if level == 5 else 0
+    ey, ex, er = cy - r * 0.25, r * 0.35, max(2, int(r * 0.11))
+    for sx in (-1, 1):                                   # eyes
+        d.ellipse([cx + sx * ex - er, ey - er, cx + sx * ex + er, ey + er], fill=ink)
+    my, mw = cy + r * 0.35, r * 0.45
+    if level == 0:
+        d.arc([cx - mw, my - mw * 0.9, cx + mw, my + mw * 0.5], 20, 160, fill=ink, width=w)
+    elif level == 1:
+        d.line([cx - mw * 0.8, my, cx + mw * 0.8, my], fill=ink, width=w)
+    elif level in (2, 3):
+        depth = 0.35 if level == 2 else 0.7
+        d.arc([cx - mw, my - mw * depth * 0.5, cx + mw, my + mw * depth * 1.6], 200, 340, fill=ink, width=w)
+    else:                                                # mask over mouth and nose
+        top, bot = cy + r * 0.02, cy + r * 0.72
+        d.rounded_rectangle([cx - r * 0.62, top, cx + r * 0.62, bot], radius=r * 0.15,
+                            outline=ink, width=w, fill=255 if level == 4 else 0)
+        for k in (0.35, 0.55):                           # pleats
+            yy = top + (bot - top) * k
+            d.line([cx - r * 0.45, yy, cx + r * 0.45, yy], fill=0 if level == 4 else 255, width=max(1, w // 2))
+        for sx in (-1, 1):                               # ear straps
+            d.line([cx + sx * r * 0.62, top + r * 0.08, cx + sx * r * 0.95, cy - r * 0.1], fill=ink, width=w)
+
+
 def aqi_label(v):
     """US EPA air-quality categories, in Spanish."""
     for lim, name in [(50, "Buena"), (100, "Moderada"), (150, "Dañina p/ sensibles"),
@@ -87,8 +131,9 @@ def demo_data(now):
         "temp": 81, "feels": 86, "code": 2, "humidity": 74, "wind": 12,
         "hourly": [(now.replace(minute=0) + dt.timedelta(hours=h), t, p) for h, t, p in
                    zip(range(0, 12, 2), [81, 83, 84, 82, 79, 77], [10, 20, 60, 40, 10, 5])],
-        "daily": [(d, hi, lo, c) for d, hi, lo, c in
-                  zip(days, [84, 85, 83, 86, 84, 85], [74, 75, 74, 76, 75, 74], [2, 80, 63, 0, 1, 3])],
+        "daily": [(d, hi, lo, day_kind(c, pr, cl), pr) for d, hi, lo, c, pr, cl in
+                  zip(days, [84, 85, 83, 86, 84, 85], [74, 75, 74, 76, 75, 74],
+                      [80, 80, 63, 0, 2, 95], [20, 40, 70, 10, 20, 35], [45, 60, 85, 15, 75, 70])],
         "events": [("9:00 am", "Dentista — Dra. Rivera"), ("12:30 pm", "Almuerzo con Ana"),
                    ("Mañana", "Recogido de basura"), ("dom", "Cena familiar")],
         "quote": "Poco a poco se anda lejos. — Refrán",
@@ -103,17 +148,28 @@ def live_data(now):
     w = requests.get("https://api.open-meteo.com/v1/forecast", timeout=20, params={
         "latitude": LAT, "longitude": LON, "temperature_unit": UNITS, "wind_speed_unit": "mph",
         "current": "temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,wind_speed_10m",
-        "hourly": "temperature_2m,precipitation_probability",
-        "daily": "temperature_2m_max,temperature_2m_min,weather_code",
+        "hourly": "temperature_2m,precipitation_probability,cloud_cover",
+        "daily": "temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max",
         "timezone": "auto", "forecast_days": 6}).json()
     c = w["current"]
     hrs = [(dt.datetime.fromisoformat(t), round(tt), p) for t, tt, p in
            zip(w["hourly"]["time"], w["hourly"]["temperature_2m"],
                w["hourly"]["precipitation_probability"])]
     hrs = [h for h in hrs if h[0] >= now.replace(minute=0, second=0, microsecond=0)][:12:2]
-    daily = [(dt.datetime.fromisoformat(d), round(hi), round(lo), code) for d, hi, lo, code in
-             zip(w["daily"]["time"], w["daily"]["temperature_2m_max"],
-                 w["daily"]["temperature_2m_min"], w["daily"]["weather_code"])]
+    # daytime (6 am - 6 pm) average cloud cover per date
+    clouds = {}
+    for t, cc in zip(w["hourly"]["time"], w["hourly"]["cloud_cover"]):
+        t = dt.datetime.fromisoformat(t)
+        if 6 <= t.hour < 18 and cc is not None:
+            clouds.setdefault(t.date(), []).append(cc)
+    daily = []
+    for d, hi, lo, code, prob in zip(w["daily"]["time"], w["daily"]["temperature_2m_max"],
+                                     w["daily"]["temperature_2m_min"], w["daily"]["weather_code"],
+                                     w["daily"]["precipitation_probability_max"]):
+        d = dt.datetime.fromisoformat(d)
+        cl = clouds.get(d.date())
+        cloud = sum(cl) / len(cl) if cl else None
+        daily.append((d, round(hi), round(lo), day_kind(code, prob, cloud), prob))
     return {"temp": round(c["temperature_2m"]), "feels": round(c["apparent_temperature"]),
             "code": c["weather_code"], "humidity": c["relative_humidity_2m"],
             "wind": round(c["wind_speed_10m"]), "hourly": hrs, "daily": daily,
@@ -275,8 +331,7 @@ def render(data, now, size):
 
     # ---- today: icon, current temp, max / min
     today = data["daily"][0]
-    _, hi, lo, _ = today
-    kind = WMO.get(data["code"], ("", "cloud"))[1]
+    _, hi, lo, kind, _ = today
     icon(d, kind, M + S(120), S(380), S(130), w=S(9))
     mf = f(FONT_B, S(60))
     lab = f(FONT_B, S(30))
@@ -296,10 +351,10 @@ def render(data, now, size):
     # ---- next days
     nxt = data["daily"][1:6]
     colw = (W - 2 * M) / max(len(nxt), 1)
-    for i, (day, dhi, dlo, code) in enumerate(nxt):
+    for i, (day, dhi, dlo, dkind, prob) in enumerate(nxt):
         cx = M + colw * (i + 0.5)
         center(DIAS_CORTO[day.weekday()].upper(), f(FONT_B, S(38)), cx, S(570))
-        icon(d, WMO.get(code, ("", "cloud"))[1], cx, S(700), S(70), w=S(6))
+        icon(d, dkind, cx, S(700), S(70), w=S(6))
         center(f"{dhi}°", f(FONT_B, S(46)), cx, S(790))
         center(f"{dlo}°", f(FONT_B, S(36)), cx, S(848), fill=70)
     d.line([M, S(915), W - M, S(915)], fill=0, width=S(6))
@@ -314,6 +369,8 @@ def render(data, now, size):
     air = data.get("air")
     if air and air.get("aqi") is not None:
         aqi = round(air["aqi"])
+        air_icon(d, aqi_level(aqi), xl + S(48), y0 + S(105), S(44), S(5))
+        xl = M + S(112)
         d.text((xl, y0 + S(40)), str(aqi), font=vf, fill=0)
         lx = xl + d.textlength(str(aqi), font=vf) + S(12)
         lab = aqi_label(aqi)
