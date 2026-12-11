@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Reloads every 15 minutes (900 seconds). -->
+<meta http-equiv="refresh" content="900">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kindle screen</title>
+<style>
+  body { margin: 0; background: #fff; color: #000; font-family: Georgia, serif; }
+  img  { width: 100%; display: block; }
+</style>
+</head>
+<body>
+<!--
+  THIS IS THE PAGE YOUR KINDLE SHOWS.
+  Replace everything between <body> and </body> with whatever you want.
+  Example:  <h1 style="font-size:60px">Hello!</h1>
+  The weather image below is redrawn by GitHub every 30 minutes.
+-->
+<img id="w" src="weather.png" alt="Weather">
+<script>
+  // load a fresh copy of the image instead of an old cached one
+  document.getElementById('w').src = 'weather.png?t=' + new Date().getTime();
+</script>
+</body>
+</html>
