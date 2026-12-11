@@ -198,9 +198,11 @@ def render(data, now, size):
     # ---- header: day, date, time
     d.text((M, S(50)), DIAS[now.weekday()].upper(), font=f(FONT_B, S(44)), fill=0)
     d.text((M, S(104)), f"{now.day} de {MESES[now.month - 1]}", font=f(FONT_B, S(76)), fill=0)
-    tf = f(FONT_B, S(44))
+    lf = f(FONT_B, S(26))
+    tf = f(FONT_B, S(40))
     tstr = hora(now, True)
-    d.text((W - M - d.textlength(tstr, font=tf), S(54)), tstr, font=tf, fill=0)
+    d.text((W - M - d.textlength("Actualizado", font=lf), S(52)), "Actualizado", font=lf, fill=0)
+    d.text((W - M - d.textlength(tstr, font=tf), S(84)), tstr, font=tf, fill=0)
     d.line([M, S(220), W - M, S(220)], fill=0, width=S(6))
 
     # ---- today: icon, current temp, max / min
