@@ -27,6 +27,7 @@ PLACE = os.environ.get("DASH_PLACE") or "San Juan"
 UNITS = os.environ.get("DASH_UNITS") or "fahrenheit"    # or "celsius"
 ICS_URLS = os.environ.get("ICS_URLS", "").split()     # space-separated private iCal links
 QUOTES_FILE = os.environ.get("DASH_QUOTES") or "quotes.txt"  # optional, one quote per line
+LUMA_REGION = os.environ.get("DASH_LUMA_REGION") or "San Juan"   # Arecibo, Bayamón, Caguas, Carolina, Mayagüez, Ponce, San Juan
 # ---------------------------------------------------
 
 SCREENS = {"pw3": (1072, 1448), "pw4": (1072, 1448), "pw5": (1236, 1648),
@@ -55,6 +56,26 @@ def hora(t, minutos=False):
     return f"{h}:{t.minute:02d} {suf}" if minutos else f"{h} {suf}"
 
 
+def aqi_label(v):
+    """US EPA air-quality categories, in Spanish."""
+    for lim, name in [(50, "Buena"), (100, "Moderada"), (150, "Dañina p/ sensibles"),
+                      (200, "Dañina"), (300, "Muy dañina")]:
+        if v <= lim:
+            return name
+    return "Peligrosa"
+
+
+def dust_label(v):
+    """Rough guide for surface Saharan dust (µg/m³); not an official scale."""
+    if v < 20:
+        return "poco"
+    if v < 60:
+        return "moderado"
+    if v < 150:
+        return "alto"
+    return "muy alto"
+
+
 def f(path, size):
     return ImageFont.truetype(path, size)
 
@@ -71,6 +92,9 @@ def demo_data(now):
         "events": [("9:00 am", "Dentista — Dra. Rivera"), ("12:30 pm", "Almuerzo con Ana"),
                    ("Mañana", "Recogido de basura"), ("dom", "Cena familiar")],
         "quote": "Poco a poco se anda lejos. — Refrán",
+        "air": {"aqi": 62, "dust": 48.0},
+        "luma": {"region_name": "San Juan", "region_out": 4511, "region_pct": 1.78,
+                 "island_out": 83919, "island_pct": 5.7, "updated": "12/11/2026 03:20 PM"},
     }
 
 
@@ -93,7 +117,7 @@ def live_data(now):
     return {"temp": round(c["temperature_2m"]), "feels": round(c["apparent_temperature"]),
             "code": c["weather_code"], "humidity": c["relative_humidity_2m"],
             "wind": round(c["wind_speed_10m"]), "hourly": hrs, "daily": daily,
-            "events": fetch_events(now) if ICS_URLS else None, "quote": pick_quote(now)}
+            "events": fetch_events(now) if ICS_URLS else None, "air": fetch_air(), "luma": fetch_luma(), "quote": pick_quote(now)}
 
 
 def fetch_events(now, limit=5):
@@ -125,6 +149,50 @@ def fetch_events(now, limit=5):
             label = DIAS_CORTO[d.weekday()]
         res.append((label, title))
     return res
+
+
+def fetch_air():
+    """Air quality + Saharan dust (Open-Meteo / CAMS). Returns None if unavailable."""
+    import requests
+    try:
+        r = requests.get("https://air-quality-api.open-meteo.com/v1/air-quality", timeout=20, params={
+            "latitude": LAT, "longitude": LON, "current": "us_aqi,dust", "timezone": "auto"}).json()
+        c = r["current"]
+        return {"aqi": c.get("us_aqi"), "dust": c.get("dust")}
+    except Exception as e:
+        print("air quality unavailable:", e)
+        return None
+
+
+def _plain(t):
+    import unicodedata
+    return "".join(ch for ch in unicodedata.normalize("NFD", t) if unicodedata.category(ch) != "Mn").lower().strip()
+
+
+def fetch_luma():
+    """Customers without power, from LUMA's public outage feed (undocumented, may change)."""
+    import requests
+    try:
+        r = requests.get("https://api.miluma.lumapr.com/miluma-outage-api/outage/regionsWithoutService",
+                         timeout=20, headers={
+                             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                                           "(KHTML, like Gecko) Chrome/123.0 Safari/537.36",
+                             "Origin": "https://miluma.lumapr.com", "Referer": "https://miluma.lumapr.com/"})
+        r.raise_for_status()
+        data = r.json()
+        region = next((g for g in data["regions"] if _plain(g["name"]) == _plain(LUMA_REGION)), None)
+        t = data["totals"]
+        return {
+            "region_name": region["name"] if region else LUMA_REGION,
+            "region_out": region["totalClientsWithoutService"] if region else None,
+            "region_pct": region["percentageClientsWithoutService"] if region else None,
+            "island_out": t["totalClientsWithoutService"],
+            "island_pct": t["totalPercentageWithoutService"],
+            "updated": data.get("timestamp", ""),
+        }
+    except Exception as e:
+        print("LUMA data unavailable:", e)
+        return None
 
 
 def pick_quote(now):
@@ -236,24 +304,70 @@ def render(data, now, size):
         center(f"{dlo}°", f(FONT_B, S(36)), cx, S(848), fill=70)
     d.line([M, S(915), W - M, S(915)], fill=0, width=S(6))
 
+    # ---- air quality / Saharan dust (left) and LUMA outages (right)
+    half = (W - 2 * M) / 2
+    hf, vf, sf = f(FONT_B, S(30)), f(FONT_B, S(46)), f(FONT_B, S(28))
+    xl, xr2, y0 = M, M + half + S(20), S(935)
+    d.line([M + half, S(940), M + half, S(1110)], fill=0, width=S(3))
+
+    d.text((xl, y0), "AIRE", font=hf, fill=0)
+    air = data.get("air")
+    if air and air.get("aqi") is not None:
+        aqi = round(air["aqi"])
+        d.text((xl, y0 + S(40)), str(aqi), font=vf, fill=0)
+        lx = xl + d.textlength(str(aqi), font=vf) + S(12)
+        lab = aqi_label(aqi)
+        lf = sf
+        while d.textlength(lab, font=lf) > M + half - S(15) - lx and lf.size > S(18):
+            lf = f(FONT_B, lf.size - 1)
+        d.text((lx, y0 + S(56)), lab, font=lf, fill=0)
+        if air.get("dust") is not None:
+            dust = round(air["dust"])
+            d.text((xl, y0 + S(102)), f"Polvo: {dust} µg/m³", font=sf, fill=0)
+            d.text((xl, y0 + S(138)), f"({dust_label(dust)})", font=sf, fill=0)
+    else:
+        d.text((xl, y0 + S(50)), "sin datos", font=sf, fill=0)
+
+    luma = data.get("luma")
+    d.text((xr2, y0), f"LUZ · {luma['region_name'].upper() if luma else LUMA_REGION.upper()}", font=hf, fill=0)
+    if luma and luma.get("region_out") is not None:
+        out = luma["region_out"]
+        d.text((xr2, y0 + S(40)), f"{out:,}".replace(",", ","), font=vf, fill=0)
+        d.text((xr2 + d.textlength(f"{out:,}", font=vf) + S(12), y0 + S(56)),
+               f"sin luz ({luma['region_pct']:.1f}%)", font=sf, fill=0)
+        d.text((xr2, y0 + S(102)), f"Isla: {luma['island_out']:,} ({luma['island_pct']:.1f}%)", font=sf, fill=0)
+        hm = luma.get("updated", "")
+        try:
+            hm = hora(dt.datetime.strptime(hm, "%m/%d/%Y %I:%M %p"), True)
+        except Exception:
+            pass
+        if hm:
+            d.text((xr2, y0 + S(138)), f"LUMA {hm}", font=sf, fill=0)
+    else:
+        d.text((xr2, y0 + S(50)), "sin datos de LUMA", font=sf, fill=0)
+    d.line([M, S(1125), W - M, S(1125)], fill=0, width=S(6))
+
     # ---- quote of the day
     if data.get("quote"):
         texto, _, autor = data["quote"].partition(" — ")
-        size_q = 50
+        size_q = 44
         while True:
             qf = f(FONT_B if size_q < 44 else FONT, S(size_q))
             lines = wrap(d, f"“{texto.strip()}”", qf, W - 2 * M)
-            if len(lines) * size_q * 1.3 + 60 <= (H / s) - 960 or size_q <= 30:
+            if len(lines) * size_q * 1.3 + 60 <= (H / s) - 1190 or size_q <= 28:
                 break
             size_q -= 2
         qf = f(FONT, S(size_q))
-        y = S(950)
+        y = S(1145)
         for l in lines:
             d.text((M, y), l, font=qf, fill=0)
             y += S(size_q * 1.3)
         if autor:
             af = f(FONT_B, S(34))
             d.text((W - M - d.textlength("— " + autor, font=af), y + S(14)), "— " + autor, font=af, fill=0)
+    ff = f(FONT, S(20))
+    foot = "Datos: Open-Meteo · CAMS · LUMA"
+    d.text((W - M - d.textlength(foot, font=ff), H - S(34)), foot, font=ff, fill=0)
     return img
 
 
