@@ -1,0 +1,61 @@
+name: Publish Kindle page
+
+on:
+  push:
+    branches: [main]          # publishes right away when you edit a file
+  schedule:
+    - cron: "*/30 * * * *"    # redraws the weather every 30 min
+    - cron: "17 12 1 * *"     # monthly keep-alive (see last job)
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get install -y -q fonts-dejavu-core
+      - run: pip install pillow requests icalendar recurring-ical-events
+      - name: Build page
+        env:
+          TZ: ${{ vars.DASH_TZ || 'America/Puerto_Rico' }}
+          DASH_LAT: ${{ vars.DASH_LAT }}
+          DASH_LON: ${{ vars.DASH_LON }}
+          DASH_PLACE: ${{ vars.DASH_PLACE }}
+          DASH_UNITS: ${{ vars.DASH_UNITS || 'fahrenheit' }}
+          ICS_URLS: ${{ secrets.ICS_URLS }}
+        run: |
+          mkdir -p site
+          cp -r page/. site/
+          python kindle_dash.py --model "${{ vars.DASH_MODEL || 'pw1' }}" --out site/weather.png
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+  # GitHub pauses schedules in public repos after 60 days without a commit.
+  keepalive:
+    if: github.event.schedule == '17 12 1 * *'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          date -u > .keepalive
+          git config user.name "dashboard-bot"
+          git config user.email "dashboard-bot@users.noreply.github.com"
+          git add .keepalive && git commit -m "keepalive" && git push
