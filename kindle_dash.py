@@ -118,6 +118,49 @@ def train_icon(d, cx, cy, r, w):
     d.line([cx - half * 1.25, cy + r * 1.15, cx + half * 1.25, cy + r * 1.15], fill=0, width=w)
 
 
+def aqi_gauge(d, v, cx, cy, r, ring, S):
+    """Half-circle gauge: the six US EPA categories as equal sections, light to dark,
+    threshold numbers outside, needle at the value, value + category below."""
+    import math
+    bounds = [(0, 50), (51, 100), (101, 150), (151, 200), (201, 300), (301, 500)]
+    shades = [235, 200, 160, 115, 65, 20]
+    box = [cx - r, cy - r, cx + r, cy + r]
+    for i, sh in enumerate(shades):
+        d.arc(box, 180 + 30 * i, 180 + 30 * (i + 1), fill=sh, width=ring)
+    d.arc(box, 180, 360, fill=0, width=max(2, S(3)))                       # outer edge
+    inner = [cx - r + ring, cy - r + ring, cx + r - ring, cy + r - ring]
+    d.arc(inner, 180, 360, fill=0, width=max(2, S(3)))                     # inner edge
+    tf = f(FONT_B, S(20))
+    for i in range(7):                                                      # dividers + thresholds
+        ang = math.radians(180 + 30 * i)
+        x1, y1 = cx + (r - ring) * math.cos(ang), cy + (r - ring) * math.sin(ang)
+        x2, y2 = cx + r * math.cos(ang), cy + r * math.sin(ang)
+        d.line([x1, y1, x2, y2], fill=0, width=max(2, S(3)))
+        if 0 < i < 6:
+            lab = str(bounds[i - 1][1])
+            lx, ly = cx + (r + S(20)) * math.cos(ang), cy + (r + S(20)) * math.sin(ang)
+            d.text((lx - d.textlength(lab, font=tf) / 2, ly - S(12)), lab, font=tf, fill=0)
+    if v is None:
+        msg, mf = "sin datos", f(FONT_B, S(28))
+        d.text((cx - d.textlength(msg, font=mf) / 2, cy - S(50)), msg, font=mf, fill=0)
+        return
+    lvl = aqi_level(v)
+    lo, hi = bounds[lvl]
+    frac = min(1, max(0, (v - lo) / (hi - lo)))
+    ang = math.radians(180 + 30 * (lvl + frac))
+    tip = (cx + (r - S(8)) * math.cos(ang), cy + (r - S(8)) * math.sin(ang))
+    d.line([cx, cy, tip[0], tip[1]], fill=255, width=S(13))                # white edge
+    d.line([cx, cy, tip[0], tip[1]], fill=0, width=S(7))                   # needle
+    d.ellipse([cx - S(14), cy - S(14), cx + S(14), cy + S(14)], fill=0)
+    nf = f(FONT_B, S(46))
+    num = str(v)
+    d.text((cx - d.textlength(num, font=nf) / 2, cy + S(16)), num, font=nf, fill=0)
+    lab, lf = aqi_label(v), f(FONT_B, S(26))
+    while d.textlength(lab, font=lf) > 2 * r + S(20) and lf.size > S(16):
+        lf = f(FONT_B, lf.size - 1)
+    d.text((cx - d.textlength(lab, font=lf) / 2, cy + S(70)), lab, font=lf, fill=0)
+
+
 def aqi_label(v):
     """US EPA air-quality categories, in Spanish."""
     for lim, name in [(50, "Buena"), (100, "Moderada"), (150, "Dañina p/ sensibles"),
@@ -472,21 +515,8 @@ def render(data, now, size):
     xa = sep + S(48)
     d.text((xa, S(570)), "AIRE", font=f(FONT_B, S(38)), fill=0)
     air = data.get("air")
-    if air and air.get("aqi") is not None:
-        aqi = round(air["aqi"])
-        air_icon(d, aqi_level(aqi), xa + S(62), S(690), S(58), S(6))
-        nf_ = f(FONT_B, S(64))
-        d.text((xa + S(140), S(640)), str(aqi), font=nf_, fill=0)
-        lab, lf = aqi_label(aqi), f(FONT_B, S(30))
-        while d.textlength(lab, font=lf) > W - M - xa and lf.size > S(18):
-            lf = f(FONT_B, lf.size - 1)
-        d.text((xa, S(770)), lab, font=lf, fill=0)
-        if air.get("dust") is not None:
-            dust = round(air["dust"])
-            d.text((xa, S(812)), f"Polvo: {dust} µg/m³", font=f(FONT_B, S(28)), fill=0)
-            d.text((xa, S(848)), f"({dust_label(dust)})", font=f(FONT_B, S(28)), fill=0)
-    else:
-        d.text((xa, S(650)), "sin datos", font=f(FONT_B, S(30)), fill=0)
+    aqi = round(air["aqi"]) if air and air.get("aqi") is not None else None
+    aqi_gauge(d, aqi, xa + (W - M - xa) / 2, S(790), S(135), S(30), S)
     d.line([M, S(915), W - M, S(915)], fill=0, width=S(6))
 
     # ---- Tren Urbano, full width
