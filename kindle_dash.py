@@ -28,6 +28,10 @@ UNITS = os.environ.get("DASH_UNITS") or "fahrenheit"    # or "celsius"
 ICS_URLS = os.environ.get("ICS_URLS", "").split()     # space-separated private iCal links
 QUOTES_FILE = os.environ.get("DASH_QUOTES") or "quotes.txt"  # optional, one quote per line
 LUMA_REGION = os.environ.get("DASH_LUMA_REGION") or "San Juan"   # Arecibo, Bayamón, Caguas, Carolina, Mayagüez, Ponce, San Juan
+# Tren Urbano: (label, station you board at, terminal you're heading to)
+TRAINS = [("Río Piedras → Sagrado", "Rio Piedras", "Sagrado"),
+          ("Universidad → Bayamón", "Universidad", "Bayamon")]
+GTFS_URL = "https://docs.pr.gov/files/ATI/DATOS_ABIERTOS/GTFS/PRITA_GTFS.zip"   # ATI open data
 # ---------------------------------------------------
 
 SCREENS = {"pw3": (1072, 1448), "pw4": (1072, 1448), "pw5": (1236, 1648),
@@ -138,8 +142,8 @@ def demo_data(now):
                    ("Mañana", "Recogido de basura"), ("dom", "Cena familiar")],
         "quote": "Poco a poco se anda lejos. — Refrán",
         "air": {"aqi": 62, "dust": 48.0},
-        "luma": {"region_name": "San Juan", "region_out": 4511, "region_pct": 1.78,
-                 "island_out": 83919, "island_pct": 5.7, "updated": "12/11/2026 03:20 PM"},
+        "trains": {TRAINS[0][0]: [now + dt.timedelta(minutes=m) for m in (4, 14, 24)],
+                   TRAINS[1][0]: [now + dt.timedelta(minutes=m) for m in (9, 19, 29)]},
     }
 
 
@@ -173,7 +177,7 @@ def live_data(now):
     return {"temp": round(c["temperature_2m"]), "feels": round(c["apparent_temperature"]),
             "code": c["weather_code"], "humidity": c["relative_humidity_2m"],
             "wind": round(c["wind_speed_10m"]), "hourly": hrs, "daily": daily,
-            "events": fetch_events(now) if ICS_URLS else None, "air": fetch_air(), "luma": fetch_luma(), "quote": pick_quote(now)}
+            "events": fetch_events(now) if ICS_URLS else None, "air": fetch_air(), "trains": train_departures(now), "quote": pick_quote(now)}
 
 
 def fetch_events(now, limit=5):
@@ -248,6 +252,98 @@ def fetch_luma():
         }
     except Exception as e:
         print("LUMA data unavailable:", e)
+        return None
+
+
+def train_departures(now, zip_bytes=None, count=3):
+    """Next scheduled Tren Urbano departures for each entry in TRAINS, from ATI's GTFS schedule.
+    Returns {label: [datetime, ...]} or None. Schedule only, not live positions."""
+    import csv, io, zipfile
+    try:
+        if zip_bytes is None:
+            import requests
+            r = requests.get(GTFS_URL, timeout=60, headers={"User-Agent": "Mozilla/5.0 kindle-dash"})
+            r.raise_for_status()
+            zip_bytes = r.content
+        z = zipfile.ZipFile(io.BytesIO(zip_bytes))
+        names = {n.split("/")[-1]: n for n in z.namelist()}
+
+        def table(name):
+            if name not in names:
+                return []
+            raw = z.read(names[name]).decode("utf-8-sig", errors="replace")
+            return [{k.strip(): (v or "").strip() for k, v in row.items() if k}
+                    for row in csv.DictReader(io.StringIO(raw))]
+
+        def secs(t):
+            h, m, sec = (int(x) for x in t.split(":"))
+            return h * 3600 + m * 60 + sec
+
+        routes = table("routes.txt")
+        rail = {r["route_id"] for r in routes
+                if r.get("route_type") in ("0", "1", "2", "12")
+                or "tren" in _plain(r.get("route_long_name", "") + " " + r.get("route_short_name", ""))}
+        trips = {t["trip_id"]: t for t in table("trips.txt") if t["route_id"] in rail}
+        stops = {st["stop_id"]: _plain(st.get("stop_name", "")) for st in table("stops.txt")}
+
+        seq = {}                                   # trip_id -> [(sequence, stop_id, departure_secs)]
+        for row in table("stop_times.txt"):
+            if row["trip_id"] in trips:
+                dep = row.get("departure_time") or row.get("arrival_time")
+                seq.setdefault(row["trip_id"], []).append(
+                    (int(row["stop_sequence"]), row["stop_id"], secs(dep) if dep else None))
+        for v in seq.values():
+            v.sort()
+
+        freqs = {}
+        for f_ in table("frequencies.txt"):
+            if f_["trip_id"] in trips:
+                freqs.setdefault(f_["trip_id"], []).append(
+                    (secs(f_["start_time"]), secs(f_["end_time"]), int(f_["headway_secs"])))
+
+        cal = {c["service_id"]: c for c in table("calendar.txt")}
+        exc = {}
+        for c in table("calendar_dates.txt"):
+            exc[(c["service_id"], c["date"])] = c["exception_type"]
+        wd = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+        def runs(service, day):
+            key = day.strftime("%Y%m%d")
+            if exc.get((service, key)) == "1":
+                return True
+            if exc.get((service, key)) == "2":
+                return False
+            c = cal.get(service)
+            return bool(c) and c["start_date"] <= key <= c["end_date"] and c.get(wd[day.weekday()]) == "1"
+
+        out = {}
+        for label, origin, dest in TRAINS:
+            o, dn = _plain(origin), _plain(dest)
+            times = []
+            for trip_id, st in seq.items():
+                oi = next((i for i, (_, sid, _) in enumerate(st) if o in stops.get(sid, "")), None)
+                di = next((i for i, (_, sid, _) in enumerate(st) if dn in stops.get(sid, "")), None)
+                if oi is None or di is None or di <= oi or st[oi][2] is None:
+                    continue                      # train doesn't go from origin toward dest
+                first = st[0][2] if st[0][2] is not None else st[oi][2]
+                offset = st[oi][2] - first
+                if trip_id in freqs:
+                    starts = [t for a, b, h in freqs[trip_id] for t in range(a, b, h)]
+                else:
+                    starts = [first]
+                for back in (1, 0, -1):           # yesterday's late trips, today, tomorrow
+                    day = (now - dt.timedelta(days=back)).date()
+                    if not runs(trips[trip_id]["service_id"], day):
+                        continue
+                    base = dt.datetime.combine(day, dt.time())
+                    for t0 in starts:
+                        when = base + dt.timedelta(seconds=t0 + offset)
+                        if when >= now:
+                            times.append(when)
+            out[label] = sorted(set(times))[:count]
+        return out if any(out.values()) else None
+    except Exception as e:
+        print("Tren Urbano schedule unavailable:", e)
         return None
 
 
@@ -385,28 +481,27 @@ def render(data, now, size):
     else:
         d.text((xl, y0 + S(50)), "sin datos", font=sf, fill=0)
 
-    luma = data.get("luma")
-    d.text((xr2, y0), f"LUZ · {luma['region_name'].upper() if luma else LUMA_REGION.upper()}", font=hf, fill=0)
-    if luma and luma.get("region_out") is not None:
-        out = luma["region_out"]
-        d.text((xr2, y0 + S(40)), f"{out:,}".replace(",", ","), font=vf, fill=0)
-        d.text((xr2 + d.textlength(f"{out:,}", font=vf) + S(12), y0 + S(56)),
-               f"sin luz ({luma['region_pct']:.1f}%)", font=sf, fill=0)
-        d.text((xr2, y0 + S(102)), f"Isla: {luma['island_out']:,} ({luma['island_pct']:.1f}%)", font=sf, fill=0)
-        hm = luma.get("updated", "")
-        try:
-            hm = hora(dt.datetime.strptime(hm, "%m/%d/%Y %I:%M %p"), True)
-        except Exception:
-            pass
-        if hm:
-            d.text((xr2, y0 + S(138)), f"LUMA {hm}", font=sf, fill=0)
-    else:
-        d.text((xr2, y0 + S(50)), "sin datos de LUMA", font=sf, fill=0)
+    trains = data.get("trains")
+    d.text((xr2, y0), "TREN URBANO", font=hf, fill=0)
+    nf = f(FONT, S(22))
+    d.text((W - M - d.textlength("horario", font=nf), y0 + S(6)), "horario", font=nf, fill=0)
+    lf2, bigt, smt = f(FONT_B, S(24)), f(FONT_B, S(40)), f(FONT_B, S(26))
+    for k, (label, _, _) in enumerate(TRAINS[:2]):
+        yy = y0 + S(40) + k * S(74)
+        d.text((xr2, yy), label, font=lf2, fill=0)
+        times = (trains or {}).get(label) or []
+        if not times:
+            d.text((xr2, yy + S(30)), "sin datos", font=smt, fill=0)
+            continue
+        t1 = hora(times[0], True)
+        d.text((xr2, yy + S(26)), t1, font=bigt, fill=0)
+        rest = "  ".join(hora(t, True).replace(" am", "").replace(" pm", "") for t in times[1:])
+        d.text((xr2 + d.textlength(t1, font=bigt) + S(14), yy + S(38)), rest, font=smt, fill=0)
     d.line([M, S(1125), W - M, S(1125)], fill=0, width=S(6))
 
     # ---- data credits (required by Open-Meteo / CAMS), then trim the empty bottom
     ff = f(FONT, S(20))
-    foot = "Datos: Open-Meteo · CAMS · LUMA"
+    foot = "Datos: Open-Meteo · CAMS · ATI (no afiliado)"
     d.text((W - M - d.textlength(foot, font=ff), S(1140)), foot, font=ff, fill=0)
     return img.crop((0, 0, W, min(H, S(1180))))
 
