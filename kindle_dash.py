@@ -495,7 +495,7 @@ def render(data, now, size):
         logo = Image.open(logo_path).convert("L")
         lh = S(190)
         logo = logo.resize((int(logo.width * lh / logo.height), lh), Image.LANCZOS)
-        img.paste(logo, (M, S(1000)))
+        img.paste(logo, (M, S(992)))
     else:
         train_icon(d, M + S(60), S(1080), S(62), S(6))
     xt = M + S(215)
@@ -505,7 +505,7 @@ def render(data, now, size):
     trains = data.get("trains")
     lf2, bigt, smt = f(FONT_B, S(30)), f(FONT_B, S(60)), f(FONT_B, S(36))
     for k_, (label, _, _) in enumerate(TRAINS[:2]):
-        yy = S(992) + k_ * S(118)
+        yy = S(985) + k_ * S(112)
         d.text((xt, yy), label, font=lf2, fill=0)
         times = (trains or {}).get(label) or []
         if not times:
@@ -515,13 +515,12 @@ def render(data, now, size):
         d.text((xt, yy + S(34)), t1, font=bigt, fill=0)
         rest = "   ".join(hora(t, True).replace(" am", "").replace(" pm", "") for t in times[1:])
         d.text((xt + d.textlength(t1, font=bigt) + S(24), yy + S(54)), rest, font=smt, fill=0)
-    d.line([M, S(1225), W - M, S(1225)], fill=0, width=S(6))
 
     # ---- data credits (required by Open-Meteo / CAMS), then trim the empty bottom
     ff = f(FONT, S(20))
     foot = "Datos: Open-Meteo · CAMS · ATI (no afiliado)"
-    d.text((W - M - d.textlength(foot, font=ff), S(1238)), foot, font=ff, fill=0)
-    return img.crop((0, 0, W, min(H, S(1275))))
+    d.text((W - M - d.textlength(foot, font=ff), S(1202)), foot, font=ff, fill=0)
+    return img.crop((0, 0, W, min(H, S(1234))))
 
 
 if __name__ == "__main__":
