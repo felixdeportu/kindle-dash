@@ -493,9 +493,9 @@ def render(data, now, size):
     logo_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tren_logo.png")
     if os.path.exists(logo_path):
         logo = Image.open(logo_path).convert("L")
-        lh = S(190)
+        lh = S(165)
         logo = logo.resize((int(logo.width * lh / logo.height), lh), Image.LANCZOS)
-        img.paste(logo, (M, S(992)))
+        img.paste(logo, (M, S(985)))
     else:
         train_icon(d, M + S(60), S(1080), S(62), S(6))
     xt = M + S(215)
@@ -503,24 +503,24 @@ def render(data, now, size):
     nf = f(FONT, S(24))
     d.text((W - M - d.textlength("horario", font=nf), S(948)), "horario", font=nf, fill=0)
     trains = data.get("trains")
-    lf2, bigt, smt = f(FONT_B, S(30)), f(FONT_B, S(60)), f(FONT_B, S(36))
+    lf2, bigt, smt = f(FONT_B, S(32)), f(FONT_B, S(54)), f(FONT_B, S(36))
+    colw_t = (W - M - xt) / 2
     for k_, (label, _, _) in enumerate(TRAINS[:2]):
-        yy = S(985) + k_ * S(112)
-        d.text((xt, yy), label, font=lf2, fill=0)
+        xc = xt + k_ * colw_t
+        d.text((xc, S(990)), label, font=lf2, fill=0)
         times = (trains or {}).get(label) or []
         if not times:
-            d.text((xt, yy + S(42)), "sin datos", font=smt, fill=0)
+            d.text((xc, S(1035)), "sin datos", font=smt, fill=0)
             continue
-        t1 = hora(times[0], True)
-        d.text((xt, yy + S(34)), t1, font=bigt, fill=0)
-        rest = "   ".join(hora(t, True).replace(" am", "").replace(" pm", "") for t in times[1:])
-        d.text((xt + d.textlength(t1, font=bigt) + S(24), yy + S(54)), rest, font=smt, fill=0)
+        d.text((xc, S(1030)), hora(times[0], True), font=bigt, fill=0)
+        rest = "  ·  ".join(hora(t, True).replace(" am", "").replace(" pm", "") for t in times[1:])
+        d.text((xc, S(1100)), rest, font=smt, fill=0)
 
     # ---- data credits (required by Open-Meteo / CAMS), then trim the empty bottom
     ff = f(FONT, S(20))
     foot = "Datos: Open-Meteo · CAMS · ATI (no afiliado)"
-    d.text((W - M - d.textlength(foot, font=ff), S(1202)), foot, font=ff, fill=0)
-    return img.crop((0, 0, W, min(H, S(1234))))
+    d.text(((W - d.textlength(foot, font=ff)) / 2, S(1175)), foot, font=ff, fill=0)
+    return img.crop((0, 0, W, min(H, S(1210))))
 
 
 if __name__ == "__main__":
