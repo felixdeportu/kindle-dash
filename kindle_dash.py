@@ -29,8 +29,8 @@ ICS_URLS = os.environ.get("ICS_URLS", "").split()     # space-separated private 
 QUOTES_FILE = os.environ.get("DASH_QUOTES") or "quotes.txt"  # optional, one quote per line
 LUMA_REGION = os.environ.get("DASH_LUMA_REGION") or "San Juan"   # Arecibo, Bayamón, Caguas, Carolina, Mayagüez, Ponce, San Juan
 # Tren Urbano: (label, station you board at, terminal you're heading to)
-TRAINS = [("Río Piedras → Sagrado", "Rio Piedras", "Sagrado"),
-          ("Universidad → Bayamón", "Universidad", "Bayamon")]
+TRAINS = [("→ Sagrado", "Rio Piedras", "Sagrado"),      # boards at Río Piedras
+          ("→ Bayamón", "Universidad", "Bayamon")]     # boards at Universidad
 GTFS_URL = "https://docs.pr.gov/files/ATI/DATOS_ABIERTOS/GTFS/PRITA_GTFS.zip"   # ATI open data
 # ---------------------------------------------------
 
@@ -102,6 +102,20 @@ def air_icon(d, level, cx, cy, r, w):
             d.line([cx - r * 0.45, yy, cx + r * 0.45, yy], fill=0 if level == 4 else 255, width=max(1, w // 2))
         for sx in (-1, 1):                               # ear straps
             d.line([cx + sx * r * 0.62, top + r * 0.08, cx + sx * r * 0.95, cy - r * 0.1], fill=ink, width=w)
+
+
+def train_icon(d, cx, cy, r, w):
+    """Front view of a metro train on rails."""
+    top, bot, half = cy - r, cy + r * 0.75, r * 0.72
+    d.rounded_rectangle([cx - half, top, cx + half, bot], radius=r * 0.3, outline=0, width=w, fill=255)
+    d.rounded_rectangle([cx - half * 0.72, top + r * 0.22, cx + half * 0.72, top + r * 0.85],
+                        radius=r * 0.1, fill=0)                     # windshield
+    ly = bot - r * 0.38
+    for sx in (-1, 1):                                              # headlights
+        d.ellipse([cx + sx * half * 0.55 - r * 0.11, ly - r * 0.11,
+                   cx + sx * half * 0.55 + r * 0.11, ly + r * 0.11], fill=0)
+        d.line([cx + sx * half * 0.6, bot, cx + sx * half * 1.05, cy + r * 1.15], fill=0, width=w)  # rails
+    d.line([cx - half * 1.25, cy + r * 1.15, cx + half * 1.25, cy + r * 1.15], fill=0, width=w)
 
 
 def aqi_label(v):
@@ -444,66 +458,70 @@ def render(data, now, size):
     d.text((xr, S(430)), f"{lo}°", font=mf, fill=0)
     d.line([M, S(540), W - M, S(540)], fill=0, width=S(6))
 
-    # ---- next days
-    nxt = data["daily"][1:6]
-    colw = (W - 2 * M) / max(len(nxt), 1)
+    # ---- next 3 days (left) + air quality (right)
+    nxt = data["daily"][1:4]
+    colw = (W - 2 * M) / 5
     for i, (day, dhi, dlo, dkind, prob) in enumerate(nxt):
         cx = M + colw * (i + 0.5)
         center(DIAS_CORTO[day.weekday()].upper(), f(FONT_B, S(38)), cx, S(570))
         icon(d, dkind, cx, S(700), S(70), w=S(6))
         center(f"{dhi}°", f(FONT_B, S(46)), cx, S(790))
         center(f"{dlo}°", f(FONT_B, S(36)), cx, S(848), fill=70)
-    d.line([M, S(915), W - M, S(915)], fill=0, width=S(6))
-
-    # ---- air quality / Saharan dust (left) and LUMA outages (right)
-    half = (W - 2 * M) / 2
-    hf, vf, sf = f(FONT_B, S(30)), f(FONT_B, S(46)), f(FONT_B, S(28))
-    xl, xr2, y0 = M, M + half + S(20), S(935)
-    d.line([M + half, S(940), M + half, S(1110)], fill=0, width=S(3))
-
-    d.text((xl, y0), "AIRE", font=hf, fill=0)
+    sep = M + colw * 3 + S(8)
+    d.line([sep, S(565), sep, S(895)], fill=0, width=S(3))
+    xa = sep + S(48)
+    d.text((xa, S(570)), "AIRE", font=f(FONT_B, S(38)), fill=0)
     air = data.get("air")
     if air and air.get("aqi") is not None:
         aqi = round(air["aqi"])
-        air_icon(d, aqi_level(aqi), xl + S(48), y0 + S(105), S(44), S(5))
-        xl = M + S(112)
-        d.text((xl, y0 + S(40)), str(aqi), font=vf, fill=0)
-        lx = xl + d.textlength(str(aqi), font=vf) + S(12)
-        lab = aqi_label(aqi)
-        lf = sf
-        while d.textlength(lab, font=lf) > M + half - S(15) - lx and lf.size > S(18):
+        air_icon(d, aqi_level(aqi), xa + S(62), S(690), S(58), S(6))
+        nf_ = f(FONT_B, S(64))
+        d.text((xa + S(140), S(640)), str(aqi), font=nf_, fill=0)
+        lab, lf = aqi_label(aqi), f(FONT_B, S(30))
+        while d.textlength(lab, font=lf) > W - M - xa and lf.size > S(18):
             lf = f(FONT_B, lf.size - 1)
-        d.text((lx, y0 + S(56)), lab, font=lf, fill=0)
+        d.text((xa, S(770)), lab, font=lf, fill=0)
         if air.get("dust") is not None:
             dust = round(air["dust"])
-            d.text((xl, y0 + S(102)), f"Polvo: {dust} µg/m³", font=sf, fill=0)
-            d.text((xl, y0 + S(138)), f"({dust_label(dust)})", font=sf, fill=0)
+            d.text((xa, S(812)), f"Polvo: {dust} µg/m³", font=f(FONT_B, S(28)), fill=0)
+            d.text((xa, S(848)), f"({dust_label(dust)})", font=f(FONT_B, S(28)), fill=0)
     else:
-        d.text((xl, y0 + S(50)), "sin datos", font=sf, fill=0)
+        d.text((xa, S(650)), "sin datos", font=f(FONT_B, S(30)), fill=0)
+    d.line([M, S(915), W - M, S(915)], fill=0, width=S(6))
 
+    # ---- Tren Urbano, full width
+    logo_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tren_logo.png")
+    if os.path.exists(logo_path):
+        logo = Image.open(logo_path).convert("L")
+        lh = S(190)
+        logo = logo.resize((int(logo.width * lh / logo.height), lh), Image.LANCZOS)
+        img.paste(logo, (M, S(1000)))
+    else:
+        train_icon(d, M + S(60), S(1080), S(62), S(6))
+    xt = M + S(215)
+    d.text((xt, S(935)), "TREN URBANO", font=f(FONT_B, S(38)), fill=0)
+    nf = f(FONT, S(24))
+    d.text((W - M - d.textlength("horario", font=nf), S(948)), "horario", font=nf, fill=0)
     trains = data.get("trains")
-    d.text((xr2, y0), "TREN URBANO", font=hf, fill=0)
-    nf = f(FONT, S(22))
-    d.text((W - M - d.textlength("horario", font=nf), y0 + S(6)), "horario", font=nf, fill=0)
-    lf2, bigt, smt = f(FONT_B, S(24)), f(FONT_B, S(40)), f(FONT_B, S(26))
-    for k, (label, _, _) in enumerate(TRAINS[:2]):
-        yy = y0 + S(40) + k * S(74)
-        d.text((xr2, yy), label, font=lf2, fill=0)
+    lf2, bigt, smt = f(FONT_B, S(30)), f(FONT_B, S(60)), f(FONT_B, S(36))
+    for k_, (label, _, _) in enumerate(TRAINS[:2]):
+        yy = S(992) + k_ * S(118)
+        d.text((xt, yy), label, font=lf2, fill=0)
         times = (trains or {}).get(label) or []
         if not times:
-            d.text((xr2, yy + S(30)), "sin datos", font=smt, fill=0)
+            d.text((xt, yy + S(42)), "sin datos", font=smt, fill=0)
             continue
         t1 = hora(times[0], True)
-        d.text((xr2, yy + S(26)), t1, font=bigt, fill=0)
-        rest = "  ".join(hora(t, True).replace(" am", "").replace(" pm", "") for t in times[1:])
-        d.text((xr2 + d.textlength(t1, font=bigt) + S(14), yy + S(38)), rest, font=smt, fill=0)
-    d.line([M, S(1125), W - M, S(1125)], fill=0, width=S(6))
+        d.text((xt, yy + S(34)), t1, font=bigt, fill=0)
+        rest = "   ".join(hora(t, True).replace(" am", "").replace(" pm", "") for t in times[1:])
+        d.text((xt + d.textlength(t1, font=bigt) + S(24), yy + S(54)), rest, font=smt, fill=0)
+    d.line([M, S(1225), W - M, S(1225)], fill=0, width=S(6))
 
     # ---- data credits (required by Open-Meteo / CAMS), then trim the empty bottom
     ff = f(FONT, S(20))
     foot = "Datos: Open-Meteo · CAMS · ATI (no afiliado)"
-    d.text((W - M - d.textlength(foot, font=ff), S(1140)), foot, font=ff, fill=0)
-    return img.crop((0, 0, W, min(H, S(1180))))
+    d.text((W - M - d.textlength(foot, font=ff), S(1238)), foot, font=ff, fill=0)
+    return img.crop((0, 0, W, min(H, S(1275))))
 
 
 if __name__ == "__main__":
