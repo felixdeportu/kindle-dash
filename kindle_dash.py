@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
 """
-Kindle Paperwhite e-ink dashboard renderer.
+Dashboard del Kindle: genera una imagen en escala de grises (weather.png) con
+el clima, la calidad del aire y las próximas salidas del Tren Urbano.
+GitHub Actions la corre y la publica en Surge; el Kindle la enseña en su navegador.
 
-Renders an 8-bit grayscale PNG sized exactly to the Paperwhite screen.
-Run it on any always-on computer (Raspberry Pi, NAS, laptop) every 15-30 min;
-the jailbroken Kindle downloads the PNG and draws it with `eips`.
+Clima y aire: Open-Meteo (gratis, sin clave).
+Tren Urbano: tren_horario.json, el horario de la ATI guardado en este repo.
 
-Weather: Open-Meteo (free, no API key).
-Calendar: any iCal/ICS URL (Google Calendar "secret address in iCal format").
-
-Usage:
-  pip install pillow requests icalendar recurring-ical-events
-  python3 kindle_dash.py --out dash.png               # live data
-  python3 kindle_dash.py --out dash.png --demo        # sample data, no network
-  python3 kindle_dash.py --model pw2 ...              # older 758x1024 screens
+Uso:
+  pip install pillow requests
+  python3 kindle_dash.py --out weather.png --model pw1          # datos reales
+  python3 kindle_dash.py --out weather.png --model pw1 --demo   # datos de ejemplo, sin red
 """
-import argparse, datetime as dt, json, os, re
+import argparse, datetime as dt, json, os
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -25,13 +22,11 @@ LAT = float(os.environ.get("DASH_LAT") or 18.4655)      # San Juan, PR
 LON = float(os.environ.get("DASH_LON") or -66.1057)
 PLACE = os.environ.get("DASH_PLACE") or "San Juan"
 UNITS = os.environ.get("DASH_UNITS") or "fahrenheit"    # or "celsius"
-ICS_URLS = os.environ.get("ICS_URLS", "").split()     # space-separated private iCal links
-QUOTES_FILE = os.environ.get("DASH_QUOTES") or "quotes.txt"  # optional, one quote per line
-LUMA_REGION = os.environ.get("DASH_LUMA_REGION") or "San Juan"   # Arecibo, Bayamón, Caguas, Carolina, Mayagüez, Ponce, San Juan
 # Tren Urbano: (label, station you board at, terminal you're heading to)
 TRAINS = [("→ Sagrado", "Rio Piedras", "Sagrado"),      # boards at Río Piedras
           ("→ Bayamón", "Universidad", "Bayamon")]     # boards at Universidad
-GTFS_URL = "https://docs.pr.gov/files/ATI/DATOS_ABIERTOS/GTFS/PRITA_GTFS.zip"   # ATI open data
+HERE = os.path.dirname(os.path.abspath(__file__))
+TRAIN_FILE = os.path.join(HERE, "tren_horario.json")   # ATI schedule, valid through Dec 31, 2027
 # ---------------------------------------------------
 
 SCREENS = {"pw3": (1072, 1448), "pw4": (1072, 1448), "pw5": (1236, 1648),
@@ -60,9 +55,12 @@ def hora(t, minutos=False):
     return f"{h}:{t.minute:02d} {suf}" if minutos else f"{h} {suf}"
 
 
-def day_kind(code, prob, cloud):
-    """The day's main condition: rain only if the chance is 30% or more, otherwise by clouds."""
-    if prob is not None and prob >= 30:
+RAIN_PROB, RAIN_MM = 50, 1.0   # rain only when it's 50%+ likely AND at least 1 mm is expected
+
+
+def day_kind(code, prob, cloud, mm=None):
+    """The day's main condition: rain only if it's likely and enough to matter, otherwise by clouds."""
+    if prob is not None and prob >= RAIN_PROB and (mm is None or mm >= RAIN_MM):
         return "storm" if code in (95, 96, 99) else "rain"
     if cloud is not None:
         return "sun" if cloud < 30 else "partly" if cloud < 70 else "cloud"
@@ -76,32 +74,6 @@ def aqi_level(v):
         if v <= lim:
             return i
     return 5
-
-
-def air_icon(d, level, cx, cy, r, w):
-    """Face that gets worse with the air: smile, neutral, frown, sad, mask, dark mask."""
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=0, width=w, fill=0 if level == 5 else 255)
-    ink = 255 if level == 5 else 0
-    ey, ex, er = cy - r * 0.25, r * 0.35, max(2, int(r * 0.11))
-    for sx in (-1, 1):                                   # eyes
-        d.ellipse([cx + sx * ex - er, ey - er, cx + sx * ex + er, ey + er], fill=ink)
-    my, mw = cy + r * 0.35, r * 0.45
-    if level == 0:
-        d.arc([cx - mw, my - mw * 0.9, cx + mw, my + mw * 0.5], 20, 160, fill=ink, width=w)
-    elif level == 1:
-        d.line([cx - mw * 0.8, my, cx + mw * 0.8, my], fill=ink, width=w)
-    elif level in (2, 3):
-        depth = 0.35 if level == 2 else 0.7
-        d.arc([cx - mw, my - mw * depth * 0.5, cx + mw, my + mw * depth * 1.6], 200, 340, fill=ink, width=w)
-    else:                                                # mask over mouth and nose
-        top, bot = cy + r * 0.02, cy + r * 0.72
-        d.rounded_rectangle([cx - r * 0.62, top, cx + r * 0.62, bot], radius=r * 0.15,
-                            outline=ink, width=w, fill=255 if level == 4 else 0)
-        for k in (0.35, 0.55):                           # pleats
-            yy = top + (bot - top) * k
-            d.line([cx - r * 0.45, yy, cx + r * 0.45, yy], fill=0 if level == 4 else 255, width=max(1, w // 2))
-        for sx in (-1, 1):                               # ear straps
-            d.line([cx + sx * r * 0.62, top + r * 0.08, cx + sx * r * 0.95, cy - r * 0.1], fill=ink, width=w)
 
 
 def train_icon(d, cx, cy, r, w):
@@ -170,17 +142,6 @@ def aqi_label(v):
     return "Peligrosa"
 
 
-def dust_label(v):
-    """Rough guide for surface Saharan dust (µg/m³); not an official scale."""
-    if v < 20:
-        return "poco"
-    if v < 60:
-        return "moderado"
-    if v < 150:
-        return "alto"
-    return "muy alto"
-
-
 def f(path, size):
     return ImageFont.truetype(path, size)
 
@@ -189,15 +150,10 @@ def f(path, size):
 def demo_data(now):
     days = [(now + dt.timedelta(days=i)) for i in range(6)]
     return {
-        "temp": 81, "feels": 86, "code": 2, "humidity": 74, "wind": 12,
-        "hourly": [(now.replace(minute=0) + dt.timedelta(hours=h), t, p) for h, t, p in
-                   zip(range(0, 12, 2), [81, 83, 84, 82, 79, 77], [10, 20, 60, 40, 10, 5])],
+        "temp": 92, "real": 84,
         "daily": [(d, hi, lo, day_kind(c, pr, cl), pr) for d, hi, lo, c, pr, cl in
-                  zip(days, [84, 85, 83, 86, 84, 85], [74, 75, 74, 76, 75, 74],
+                  zip(days, [95, 96, 93, 97, 95, 96], [80, 81, 80, 82, 81, 80],
                       [80, 80, 63, 0, 2, 95], [20, 40, 70, 10, 20, 35], [45, 60, 85, 15, 75, 70])],
-        "events": [("9:00 am", "Dentista — Dra. Rivera"), ("12:30 pm", "Almuerzo con Ana"),
-                   ("Mañana", "Recogido de basura"), ("dom", "Cena familiar")],
-        "quote": "Poco a poco se anda lejos. — Refrán",
         "air": {"aqi": 62, "dust": 48.0},
         "trains": {TRAINS[0][0]: [now + dt.timedelta(minutes=m) for m in (4, 14, 24)],
                    TRAINS[1][0]: [now + dt.timedelta(minutes=m) for m in (9, 19, 29)]},
@@ -207,16 +163,12 @@ def demo_data(now):
 def live_data(now):
     import requests
     w = requests.get("https://api.open-meteo.com/v1/forecast", timeout=20, params={
-        "latitude": LAT, "longitude": LON, "temperature_unit": UNITS, "wind_speed_unit": "mph",
-        "current": "temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,wind_speed_10m",
-        "hourly": "temperature_2m,precipitation_probability,cloud_cover",
-        "daily": "temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max",
+        "latitude": LAT, "longitude": LON, "temperature_unit": UNITS,
+        "current": "temperature_2m,apparent_temperature",
+        "hourly": "cloud_cover,precipitation_probability,precipitation,weather_code",
+        "daily": "apparent_temperature_max,apparent_temperature_min,weather_code,precipitation_probability_max,precipitation_sum",
         "timezone": "auto", "forecast_days": 6}).json()
     c = w["current"]
-    hrs = [(dt.datetime.fromisoformat(t), round(tt), p) for t, tt, p in
-           zip(w["hourly"]["time"], w["hourly"]["temperature_2m"],
-               w["hourly"]["precipitation_probability"])]
-    hrs = [h for h in hrs if h[0] >= now.replace(minute=0, second=0, microsecond=0)][:12:2]
     # daytime (6 am - 6 pm) average cloud cover per date
     clouds = {}
     for t, cc in zip(w["hourly"]["time"], w["hourly"]["cloud_cover"]):
@@ -224,48 +176,87 @@ def live_data(now):
         if 6 <= t.hour < 18 and cc is not None:
             clouds.setdefault(t.date(), []).append(cc)
     daily = []
-    for d, hi, lo, code, prob in zip(w["daily"]["time"], w["daily"]["temperature_2m_max"],
-                                     w["daily"]["temperature_2m_min"], w["daily"]["weather_code"],
-                                     w["daily"]["precipitation_probability_max"]):
+    for d, hi, lo, code, prob, mm in zip(w["daily"]["time"], w["daily"]["apparent_temperature_max"],
+                                         w["daily"]["apparent_temperature_min"], w["daily"]["weather_code"],
+                                         w["daily"]["precipitation_probability_max"], w["daily"]["precipitation_sum"]):
         d = dt.datetime.fromisoformat(d)
         cl = clouds.get(d.date())
         cloud = sum(cl) / len(cl) if cl else None
-        daily.append((d, round(hi), round(lo), day_kind(code, prob, cloud), prob))
-    return {"temp": round(c["temperature_2m"]), "feels": round(c["apparent_temperature"]),
-            "code": c["weather_code"], "humidity": c["relative_humidity_2m"],
-            "wind": round(c["wind_speed_10m"]), "hourly": hrs, "daily": daily,
-            "events": fetch_events(now) if ICS_URLS else None, "air": fetch_air(), "trains": train_departures(now), "quote": pick_quote(now)}
+        daily.append((d, round(hi), round(lo), day_kind(code, prob, cloud, mm), prob))
+    d0, hi0, lo0, _, _ = daily[0]
+    daily[0] = (d0, hi0, lo0, today_kind(w), None)
+    # every temperature on the screen is "feels like" (heat index); the real one is shown small
+    return {"temp": round(c["apparent_temperature"]), "real": round(c["temperature_2m"]), "daily": daily,
+            "air": fetch_air(), "trains": train_departures(now), "alerts": fetch_alerts()}
 
 
-def fetch_events(now, limit=5):
-    """Upcoming events for the next 7 days, recurring events included."""
+def today_kind(w):
+    """Today's icon from the hours still ahead, so a morning shower stops counting once it has passed."""
+    H, cur = w["hourly"], w["current"]["time"][:13]
+    prob, mm, storm, day_cl, all_cl = 0, 0.0, False, [], []
+    for i, t in enumerate(H["time"]):
+        if t[:10] != cur[:10] or t[:13] < cur:
+            continue
+        p = H["precipitation_probability"][i] or 0
+        prob, mm = max(prob, p), mm + (H["precipitation"][i] or 0)
+        storm = storm or (p >= RAIN_PROB and H["weather_code"][i] in (95, 96, 99))
+        if H["cloud_cover"][i] is not None:
+            all_cl.append(H["cloud_cover"][i])
+            if 6 <= int(t[11:13]) < 18:
+                day_cl.append(H["cloud_cover"][i])
+    cl = day_cl or all_cl
+    return day_kind(95 if storm else 0, prob, sum(cl) / len(cl) if cl else None, mm)
+
+
+# National Weather Service alerts, with the Spanish names the San Juan office uses
+# (Aviso = warning, Vigilancia = watch, Advertencia = advisory).
+ALERTS_ES = {
+    "Hurricane Warning": "Aviso de huracán", "Hurricane Watch": "Vigilancia de huracán",
+    "Hurricane Local Statement": "Declaración local de huracán",
+    "Tropical Storm Warning": "Aviso de tormenta tropical", "Tropical Storm Watch": "Vigilancia de tormenta tropical",
+    "Storm Surge Warning": "Aviso de marejada ciclónica", "Storm Surge Watch": "Vigilancia de marejada ciclónica",
+    "Extreme Wind Warning": "Aviso de vientos extremos", "Tornado Warning": "Aviso de tornado", "Tornado Watch": "Vigilancia de tornado",
+    "Severe Thunderstorm Warning": "Aviso de tronada severa", "Severe Thunderstorm Watch": "Vigilancia de tronada severa",
+    "Flash Flood Warning": "Aviso de inundaciones repentinas", "Flash Flood Watch": "Vigilancia de inundaciones repentinas",
+    "Flood Warning": "Aviso de inundaciones", "Flood Watch": "Vigilancia de inundaciones", "Flood Advisory": "Advertencia de inundaciones",
+    "Coastal Flood Warning": "Aviso de inundaciones costeras", "Coastal Flood Watch": "Vigilancia de inundaciones costeras",
+    "Coastal Flood Advisory": "Advertencia de inundaciones costeras",
+    "Extreme Heat Warning": "Aviso de calor extremo", "Excessive Heat Warning": "Aviso de calor extremo",
+    "Extreme Heat Watch": "Vigilancia de calor extremo", "Excessive Heat Watch": "Vigilancia de calor extremo",
+    "Heat Advisory": "Advertencia de calor", "High Wind Warning": "Aviso de vientos fuertes", "High Wind Watch": "Vigilancia de vientos fuertes",
+    "Wind Advisory": "Advertencia de viento", "High Surf Warning": "Aviso de marejada", "High Surf Advisory": "Advertencia de marejada",
+    "Rip Current Statement": "Corrientes marinas peligrosas", "Small Craft Advisory": "Advertencia para embarcaciones pequeñas",
+    "Tsunami Warning": "Aviso de tsunami", "Tsunami Watch": "Vigilancia de tsunami", "Tsunami Advisory": "Advertencia de tsunami",
+    "Air Quality Alert": "Alerta de calidad del aire", "Special Weather Statement": "Declaración especial del tiempo",
+    "Hydrologic Outlook": "Perspectiva hidrológica", "Dense Fog Advisory": "Advertencia de neblina densa",
+}
+SEVERITY = {"Extreme": 0, "Severe": 1, "Moderate": 2, "Minor": 3}
+
+
+def alert_type(event):
+    return "warn" if "Warning" in event else "watch" if "Watch" in event else "adv" if "Advisory" in event else "stmt"
+
+
+def fetch_alerts():
+    """Active NWS alerts for this point: [(event, ends datetime or None)], most serious first. [] if none or unavailable."""
     import requests
-    from icalendar import Calendar
-    import recurring_ical_events
-    local_tz = dt.datetime.now().astimezone().tzinfo
-    start, end = now - dt.timedelta(hours=1), now + dt.timedelta(days=7)
-    found = []
-    for url in ICS_URLS:
-        cal = Calendar.from_ical(requests.get(url, timeout=20).content)
-        for ev in recurring_ical_events.of(cal).between(start, end):
-            d = ev["DTSTART"].dt
-            all_day = not isinstance(d, dt.datetime)
-            if all_day:
-                d = dt.datetime.combine(d, dt.time())
-            elif d.tzinfo:
-                d = d.astimezone(local_tz).replace(tzinfo=None)
-            found.append((d, all_day, str(ev.get("SUMMARY", "(no title)"))))
-    found.sort()
-    res = []
-    for d, all_day, title in found[:limit]:
-        if d.date() == now.date():
-            label = "Hoy" if all_day else hora(d, True)
-        elif d.date() == now.date() + dt.timedelta(days=1):
-            label = "Mañana"
-        else:
-            label = DIAS_CORTO[d.weekday()]
-        res.append((label, title))
-    return res
+    try:
+        r = requests.get("https://api.weather.gov/alerts/active", timeout=20, params={"point": f"{LAT:.4f},{LON:.4f}"},
+                         headers={"User-Agent": "kindle-dash (personal dashboard)", "Accept": "application/geo+json"})
+        r.raise_for_status()
+        seen, out = set(), []
+        for f_ in r.json().get("features", []):
+            p = f_["properties"]
+            if p["event"] in seen:
+                continue                          # one line per type
+            seen.add(p["event"])
+            end = p.get("ends") or p.get("expires")
+            end = dt.datetime.fromisoformat(end).astimezone().replace(tzinfo=None) if end else None
+            out.append((SEVERITY.get(p.get("severity"), 4), "warn watch adv stmt".index(alert_type(p["event"])), p["event"], end))
+        return [(ev, end) for _, _, ev, end in sorted(out, key=lambda x: x[:2])]
+    except Exception as e:
+        print("NWS alerts unavailable:", e)
+        return []
 
 
 def fetch_air():
@@ -286,129 +277,44 @@ def _plain(t):
     return "".join(ch for ch in unicodedata.normalize("NFD", t) if unicodedata.category(ch) != "Mn").lower().strip()
 
 
-def fetch_luma():
-    """Customers without power, from LUMA's public outage feed (undocumented, may change)."""
-    import requests
-    try:
-        r = requests.get("https://api.miluma.lumapr.com/miluma-outage-api/outage/regionsWithoutService",
-                         timeout=20, headers={
-                             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                                           "(KHTML, like Gecko) Chrome/123.0 Safari/537.36",
-                             "Origin": "https://miluma.lumapr.com", "Referer": "https://miluma.lumapr.com/"})
-        r.raise_for_status()
-        data = r.json()
-        region = next((g for g in data["regions"] if _plain(g["name"]) == _plain(LUMA_REGION)), None)
-        t = data["totals"]
-        return {
-            "region_name": region["name"] if region else LUMA_REGION,
-            "region_out": region["totalClientsWithoutService"] if region else None,
-            "region_pct": region["percentageClientsWithoutService"] if region else None,
-            "island_out": t["totalClientsWithoutService"],
-            "island_pct": t["totalPercentageWithoutService"],
-            "updated": data.get("timestamp", ""),
-        }
-    except Exception as e:
-        print("LUMA data unavailable:", e)
-        return None
-
-
-def train_departures(now, zip_bytes=None, count=3):
-    """Next scheduled Tren Urbano departures for each entry in TRAINS, from ATI's GTFS schedule.
+def train_departures(now, count=3):
+    """Next scheduled Tren Urbano departures for each entry in TRAINS, from tren_horario.json.
     Returns {label: [datetime, ...]} or None. Schedule only, not live positions."""
-    import csv, io, zipfile
     try:
-        if zip_bytes is None:
-            import requests
-            r = requests.get(GTFS_URL, timeout=60, headers={"User-Agent": "Mozilla/5.0 kindle-dash"})
-            r.raise_for_status()
-            zip_bytes = r.content
-        z = zipfile.ZipFile(io.BytesIO(zip_bytes))
-        names = {n.split("/")[-1]: n for n in z.namelist()}
-
-        def table(name):
-            if name not in names:
-                return []
-            raw = z.read(names[name]).decode("utf-8-sig", errors="replace")
-            return [{k.strip(): (v or "").strip() for k, v in row.items() if k}
-                    for row in csv.DictReader(io.StringIO(raw))]
-
-        def secs(t):
-            h, m, sec = (int(x) for x in t.split(":"))
-            return h * 3600 + m * 60 + sec
-
-        routes = table("routes.txt")
-        rail = {r["route_id"] for r in routes
-                if r.get("route_type") in ("0", "1", "2", "12")
-                or "tren" in _plain(r.get("route_long_name", "") + " " + r.get("route_short_name", ""))}
-        trips = {t["trip_id"]: t for t in table("trips.txt") if t["route_id"] in rail}
-        stops = {st["stop_id"]: _plain(st.get("stop_name", "")) for st in table("stops.txt")}
-
-        seq = {}                                   # trip_id -> [(sequence, stop_id, departure_secs)]
-        for row in table("stop_times.txt"):
-            if row["trip_id"] in trips:
-                dep = row.get("departure_time") or row.get("arrival_time")
-                seq.setdefault(row["trip_id"], []).append(
-                    (int(row["stop_sequence"]), row["stop_id"], secs(dep) if dep else None))
-        for v in seq.values():
-            v.sort()
-
-        freqs = {}
-        for f_ in table("frequencies.txt"):
-            if f_["trip_id"] in trips:
-                freqs.setdefault(f_["trip_id"], []).append(
-                    (secs(f_["start_time"]), secs(f_["end_time"]), int(f_["headway_secs"])))
-
-        cal = {c["service_id"]: c for c in table("calendar.txt")}
-        exc = {}
-        for c in table("calendar_dates.txt"):
-            exc[(c["service_id"], c["date"])] = c["exception_type"]
-        wd = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+        with open(TRAIN_FILE, encoding="utf-8") as fh:
+            T = json.load(fh)
 
         def runs(service, day):
             key = day.strftime("%Y%m%d")
-            if exc.get((service, key)) == "1":
-                return True
-            if exc.get((service, key)) == "2":
-                return False
-            c = cal.get(service)
-            return bool(c) and c["start_date"] <= key <= c["end_date"] and c.get(wd[day.weekday()]) == "1"
+            e = T["exc"].get(key, {}).get(service)
+            if e is not None:
+                return e == 1                     # 1 = added that day (holidays run the Saturday schedule), 2 = removed
+            days, start, end = T["services"][service]
+            return days[(day.weekday() + 1) % 7] == "1" and start <= key <= end   # days string starts on Sunday
 
         out = {}
         for label, origin, dest in TRAINS:
             o, dn = _plain(origin), _plain(dest)
-            times = []
-            for trip_id, st in seq.items():
-                oi = next((i for i, (_, sid, _) in enumerate(st) if o in stops.get(sid, "")), None)
-                di = next((i for i, (_, sid, _) in enumerate(st) if dn in stops.get(sid, "")), None)
-                if oi is None or di is None or di <= oi or st[oi][2] is None:
-                    continue                      # train doesn't go from origin toward dest
-                first = st[0][2] if st[0][2] is not None else st[oi][2]
-                offset = st[oi][2] - first
-                if trip_id in freqs:
-                    starts = [t for a, b, h in freqs[trip_id] for t in range(a, b, h)]
-                else:
-                    starts = [first]
+            times = set()
+            for D in T["directions"]:
+                names = [_plain(n) for n in D["stops"]]
+                oi = next((i for i, n in enumerate(names) if o in n), None)
+                di = next((i for i, n in enumerate(names) if dn in n), None)
+                if oi is None or di is None or di <= oi:
+                    continue                      # this direction doesn't go from origin toward dest
                 for back in (1, 0, -1):           # yesterday's late trips, today, tomorrow
                     day = (now - dt.timedelta(days=back)).date()
-                    if not runs(trips[trip_id]["service_id"], day):
-                        continue
                     base = dt.datetime.combine(day, dt.time())
-                    for t0 in starts:
-                        when = base + dt.timedelta(seconds=t0 + offset)
-                        if when >= now:
-                            times.append(when)
-            out[label] = sorted(set(times))[:count]
+                    for offs, service, start in D["trips"]:
+                        if runs(str(service), day):
+                            when = base + dt.timedelta(minutes=start + D["offs"][offs][oi])
+                            if when >= now:
+                                times.add(when)
+            out[label] = sorted(times)[:count]
         return out if any(out.values()) else None
     except Exception as e:
         print("Tren Urbano schedule unavailable:", e)
         return None
-
-
-def pick_quote(now):
-    if QUOTES_FILE and os.path.exists(QUOTES_FILE):
-        lines = [l.strip() for l in open(QUOTES_FILE) if l.strip()]
-        return lines[now.timetuple().tm_yday % len(lines)]
-    return ""
 
 
 # ---------------- drawing ----------------
@@ -447,21 +353,8 @@ def icon(d, kind, cx, cy, r, w=4):
                        (cx + r * 0.02, cy + r * 0.62)], fill=0)
 
 
-def wrap(d, text, font, width):
-    words, lines, cur = text.split(), [], ""
-    for wd in words:
-        t = (cur + " " + wd).strip()
-        if d.textlength(t, font=font) <= width:
-            cur = t
-        else:
-            lines.append(cur); cur = wd
-    if cur:
-        lines.append(cur)
-    return lines
-
-
 def render(data, now, size):
-    """Bold, high-contrast layout: date, today (now / min / max), next 5 days, quote."""
+    """Bold, high-contrast layout: date, today (now / max / min), next 3 days + air quality, Tren Urbano."""
     W, H = size
     s = W / 1072                          # everything is laid out for 1072 wide and scaled
     S = lambda v: int(v * s)
@@ -495,6 +388,11 @@ def render(data, now, size):
         bsize -= 5
     big = f(FONT_B, S(bsize))
     d.text((M + S(270), S(250) + S((210 - bsize) * 0.6)), ttxt, font=big, fill=0)
+    if data.get("real") is not None:                                       # the big number is "feels like"
+        sub, sf = f"Se siente · real {data['real']}°", f(FONT_B, S(32))
+        while d.textlength(sub, font=sf) > xr - S(30) - (M + S(270)) and sf.size > S(20):
+            sf = f(FONT_B, sf.size - 1)
+        d.text((M + S(280), S(478)), sub, font=sf, fill=0)
     d.text((xr, S(270)), "MÁX", font=lab, fill=0)
     d.text((xr, S(305)), f"{hi}°", font=mf, fill=0)
     d.text((xr, S(395)), "MÍN", font=lab, fill=0)
@@ -520,7 +418,7 @@ def render(data, now, size):
     d.line([M, S(915), W - M, S(915)], fill=0, width=S(6))
 
     # ---- Tren Urbano, full width
-    logo_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tren_logo.png")
+    logo_path = os.path.join(HERE, "tren_logo.png")
     if os.path.exists(logo_path):
         logo = Image.open(logo_path).convert("L")
         lh = S(165)
@@ -546,11 +444,41 @@ def render(data, now, size):
         rest = "  ·  ".join(hora(t, True).replace(" am", "").replace(" pm", "") for t in times[1:])
         d.text((xc, S(1100)), rest, font=smt, fill=0)
 
-    # ---- data credits (required by Open-Meteo / CAMS), then trim the empty bottom
+    # ---- NWS alerts: a black bar for warnings, dark gray for watches, outlined for the rest
+    y = S(1165)
+    alerts = data.get("alerts") or []
+    for ev, end in alerts[:2]:
+        kind = alert_type(ev)
+        bg, ink = {"warn": (0, 255), "watch": (80, 255)}.get(kind, (255, 0))
+        d.rounded_rectangle([M, y, W - M, y + S(78)], radius=S(14), fill=bg, outline=0, width=S(4))
+        tri = [(M + S(26), y + S(60)), (M + S(52), y + S(16)), (M + S(78), y + S(60))]   # warning triangle
+        d.polygon(tri, outline=ink, width=S(5))
+        d.line([M + S(52), y + S(31), M + S(52), y + S(46)], fill=ink, width=S(5))
+        d.ellipse([M + S(49), y + S(51), M + S(55), y + S(57)], fill=ink)
+        until = until_txt(end, now) if end else ""
+        uf, af = f(FONT_B, S(28)), f(FONT_B, S(34))
+        d.text((W - M - S(24) - d.textlength(until, font=uf), y + S(23)), until, font=uf, fill=ink)
+        name = ALERTS_ES.get(ev, ev)
+        room = W - M - S(24) - d.textlength(until, font=uf) - S(20) - (M + S(100))
+        while d.textlength(name, font=af) > room and af.size > S(22):
+            af = f(FONT_B, af.size - 1)
+        d.text((M + S(100), y + S(39) - af.size // 2 - S(2)), name, font=af, fill=ink)
+        y += S(92)
+    if len(alerts) > 2:
+        d.text((M, y - S(6)), f"+{len(alerts) - 2} aviso{'s' if len(alerts) > 3 else ''} más", font=f(FONT_B, S(28)), fill=0)
+        y += S(36)
+
+    # ---- data credits (required by Open-Meteo / CAMS / NWS), then trim the empty bottom
     ff = f(FONT, S(20))
-    foot = "Datos: Open-Meteo · CAMS · ATI (no afiliado)"
-    d.text(((W - d.textlength(foot, font=ff)) / 2, S(1175)), foot, font=ff, fill=0)
-    return img.crop((0, 0, W, min(H, S(1210))))
+    foot = "Datos: Open-Meteo · CAMS · NWS · ATI (no afiliado)"
+    d.text(((W - d.textlength(foot, font=ff)) / 2, y + S(10)), foot, font=ff, fill=0)
+    return img.crop((0, 0, W, min(H, y + S(45))))
+
+
+def until_txt(end, now):
+    """hasta 8 pm / hasta mañana 8 am / hasta jueves 6 am"""
+    n = (end.date() - now.date()).days
+    return "hasta " + ("" if n <= 0 else "mañana " if n == 1 else DIAS[end.weekday()] + " ") + hora(end, end.minute != 0)
 
 
 if __name__ == "__main__":
