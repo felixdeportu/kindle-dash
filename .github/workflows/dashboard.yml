@@ -1,15 +1,12 @@
 name: Publish Kindle page
 
+# Runs when cron-job.org calls it (workflow_dispatch, every ~15 min) and when you push a change.
+# There is no "schedule:" trigger: it never fired in this repo, and without one GitHub
+# has no schedule to pause after 60 days without commits.
 on:
   push:
-    branches: [main]          # publishes right away when you edit a file
-  schedule:
-    - cron: "7,22,37,52 * * * *"  # every 15 min, off the busy :00/:30 marks
-    - cron: "17 12 1 * *"     # monthly keep-alive (see last job)
+    branches: [main]
   workflow_dispatch: {}
-
-permissions:
-  contents: write
 
 concurrency:
   group: kindle-page
@@ -24,7 +21,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: sudo apt-get install -y -q fonts-dejavu-core
-      - run: pip install pillow requests icalendar recurring-ical-events
+      - run: pip install pillow requests
       - name: Build page
         env:
           TZ: ${{ vars.DASH_TZ || 'America/Puerto_Rico' }}
@@ -32,7 +29,6 @@ jobs:
           DASH_LON: ${{ vars.DASH_LON }}
           DASH_PLACE: ${{ vars.DASH_PLACE }}
           DASH_UNITS: ${{ vars.DASH_UNITS || 'fahrenheit' }}
-          ICS_URLS: ${{ secrets.ICS_URLS }}
         run: |
           mkdir -p site
           cp -r page/. site/
@@ -45,15 +41,3 @@ jobs:
         run: |
           npx --yes surge ./site "$SURGE_DOMAIN"
           npx --yes surge "$SURGE_DOMAIN" config --force null || echo "could not change http setting"
-
-  # GitHub pauses schedules in public repos after 60 days without a commit.
-  keepalive:
-    if: github.event.schedule == '17 12 1 * *'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          date -u > .keepalive
-          git config user.name "dashboard-bot"
-          git config user.email "dashboard-bot@users.noreply.github.com"
-          git add .keepalive && git commit -m "keepalive" && git push
