@@ -224,12 +224,17 @@ ALERTS_ES = {
     "Extreme Heat Warning": "Aviso de calor extremo", "Excessive Heat Warning": "Aviso de calor extremo",
     "Extreme Heat Watch": "Vigilancia de calor extremo", "Excessive Heat Watch": "Vigilancia de calor extremo",
     "Heat Advisory": "Advertencia de calor", "High Wind Warning": "Aviso de vientos fuertes", "High Wind Watch": "Vigilancia de vientos fuertes",
-    "Wind Advisory": "Advertencia de viento", "High Surf Warning": "Aviso de marejada", "High Surf Advisory": "Advertencia de marejada",
-    "Rip Current Statement": "Corrientes marinas peligrosas", "Small Craft Advisory": "Advertencia para embarcaciones pequeñas",
+    "Wind Advisory": "Advertencia de viento",
     "Tsunami Warning": "Aviso de tsunami", "Tsunami Watch": "Vigilancia de tsunami", "Tsunami Advisory": "Advertencia de tsunami",
     "Air Quality Alert": "Alerta de calidad del aire", "Special Weather Statement": "Declaración especial del tiempo",
     "Hydrologic Outlook": "Perspectiva hidrológica", "Dense Fog Advisory": "Advertencia de neblina densa",
 }
+# Marine-only alerts are left out (beaches, surf and boats); storm surge, coastal flooding and tsunamis stay because they reach land.
+MARINE = {"Rip Current Statement", "Beach Hazards Statement", "High Surf Advisory", "High Surf Warning", "Small Craft Advisory",
+          "Small Craft Advisory for Hazardous Seas", "Small Craft Advisory for Rough Bar", "Small Craft Advisory for Winds",
+          "Marine Weather Statement", "Special Marine Warning", "Hazardous Seas Warning", "Hazardous Seas Watch",
+          "Gale Warning", "Gale Watch", "Storm Warning", "Storm Watch", "Hurricane Force Wind Warning", "Hurricane Force Wind Watch",
+          "Brisk Wind Advisory", "Low Water Advisory", "Marine Dense Fog Advisory"}
 SEVERITY = {"Extreme": 0, "Severe": 1, "Moderate": 2, "Minor": 3}
 
 
@@ -247,8 +252,8 @@ def fetch_alerts():
         seen, out = set(), []
         for f_ in r.json().get("features", []):
             p = f_["properties"]
-            if p["event"] in seen:
-                continue                          # one line per type
+            if p["event"] in seen or p["event"] in MARINE:
+                continue                          # one line per type; no marine alerts
             seen.add(p["event"])
             end = p.get("ends") or p.get("expires")
             end = dt.datetime.fromisoformat(end).astimezone().replace(tzinfo=None) if end else None
@@ -365,14 +370,25 @@ def render(data, now, size):
     def center(txt, fnt, cx, y, fill=0):
         d.text((cx - d.textlength(txt, font=fnt) / 2, y), txt, font=fnt, fill=fill)
 
-    # ---- header: day, date, time
-    d.text((M, S(50)), DIAS[now.weekday()].upper(), font=f(FONT_B, S(44)), fill=0)
-    d.text((M, S(104)), f"{now.day} de {MESES[now.month - 1]}", font=f(FONT_B, S(76)), fill=0)
+    # ---- header: day, date, time. With NWS alerts, the date shrinks to one line and the alerts
+    # take its place, so the image is always the same size (no scrolling on the Kindle).
+    alerts = data.get("alerts") or []
     lf = f(FONT_B, S(26))
-    tf = f(FONT_B, S(40))
     tstr = hora(now, True)
-    d.text((W - M - d.textlength("Actualizado", font=lf), S(52)), "Actualizado", font=lf, fill=0)
-    d.text((W - M - d.textlength(tstr, font=tf), S(84)), tstr, font=tf, fill=0)
+    if not alerts:
+        d.text((M, S(50)), DIAS[now.weekday()].upper(), font=f(FONT_B, S(44)), fill=0)
+        d.text((M, S(104)), f"{now.day} de {MESES[now.month - 1]}", font=f(FONT_B, S(76)), fill=0)
+        tf = f(FONT_B, S(40))
+        d.text((W - M - d.textlength("Actualizado", font=lf), S(52)), "Actualizado", font=lf, fill=0)
+        d.text((W - M - d.textlength(tstr, font=tf), S(84)), tstr, font=tf, fill=0)
+    else:
+        upd = f"Actualizado {tstr}"
+        d.text((W - M - d.textlength(upd, font=lf), S(52)), upd, font=lf, fill=0)
+        date, df = f"{DIAS[now.weekday()].capitalize()}, {now.day} de {MESES[now.month - 1]}", f(FONT_B, S(46))
+        while d.textlength(date, font=df) > W - 2 * M - d.textlength(upd, font=lf) - S(30) and df.size > S(28):
+            df = f(FONT_B, df.size - 1)
+        d.text((M, S(40)), date, font=df, fill=0)
+        draw_alerts(d, alerts, now, M, W - M, S(108), S(208), S)
     d.line([M, S(220), W - M, S(220)], fill=0, width=S(6))
 
     # ---- today: icon, current temp, max / min
@@ -444,35 +460,40 @@ def render(data, now, size):
         rest = "  ·  ".join(hora(t, True).replace(" am", "").replace(" pm", "") for t in times[1:])
         d.text((xc, S(1100)), rest, font=smt, fill=0)
 
-    # ---- NWS alerts: a black bar for warnings, dark gray for watches, outlined for the rest
-    y = S(1165)
-    alerts = data.get("alerts") or []
-    for ev, end in alerts[:2]:
-        kind = alert_type(ev)
-        bg, ink = {"warn": (0, 255), "watch": (80, 255)}.get(kind, (255, 0))
-        d.rounded_rectangle([M, y, W - M, y + S(78)], radius=S(14), fill=bg, outline=0, width=S(4))
-        tri = [(M + S(26), y + S(60)), (M + S(52), y + S(16)), (M + S(78), y + S(60))]   # warning triangle
-        d.polygon(tri, outline=ink, width=S(5))
-        d.line([M + S(52), y + S(31), M + S(52), y + S(46)], fill=ink, width=S(5))
-        d.ellipse([M + S(49), y + S(51), M + S(55), y + S(57)], fill=ink)
-        until = until_txt(end, now) if end else ""
-        uf, af = f(FONT_B, S(28)), f(FONT_B, S(34))
-        d.text((W - M - S(24) - d.textlength(until, font=uf), y + S(23)), until, font=uf, fill=ink)
-        name = ALERTS_ES.get(ev, ev)
-        room = W - M - S(24) - d.textlength(until, font=uf) - S(20) - (M + S(100))
-        while d.textlength(name, font=af) > room and af.size > S(22):
-            af = f(FONT_B, af.size - 1)
-        d.text((M + S(100), y + S(39) - af.size // 2 - S(2)), name, font=af, fill=ink)
-        y += S(92)
-    if len(alerts) > 2:
-        d.text((M, y - S(6)), f"+{len(alerts) - 2} aviso{'s' if len(alerts) > 3 else ''} más", font=f(FONT_B, S(28)), fill=0)
-        y += S(36)
-
     # ---- data credits (required by Open-Meteo / CAMS / NWS), then trim the empty bottom
     ff = f(FONT, S(20))
     foot = "Datos: Open-Meteo · CAMS · NWS · ATI (no afiliado)"
-    d.text(((W - d.textlength(foot, font=ff)) / 2, y + S(10)), foot, font=ff, fill=0)
-    return img.crop((0, 0, W, min(H, y + S(45))))
+    d.text(((W - d.textlength(foot, font=ff)) / 2, S(1175)), foot, font=ff, fill=0)
+    return img.crop((0, 0, W, min(H, S(1210))))
+
+
+def draw_alerts(d, alerts, now, x0, x1, y0, y1, S):
+    """NWS alerts in the band y0..y1: one tall bar, or two slim ones (the 2nd says how many more).
+    Black bar = warning, dark gray = watch, outlined = advisory or statement."""
+    shown = alerts[:2]
+    gap = S(6)
+    h = (y1 - y0 - gap * (len(shown) - 1)) // len(shown)
+    for k, (ev, end) in enumerate(shown):
+        y = y0 + k * (h + gap)
+        bg, ink = {"warn": (0, 255), "watch": (80, 255)}.get(alert_type(ev), (255, 0))
+        d.rounded_rectangle([x0, y, x1, y + h], radius=S(12), fill=bg, outline=0, width=S(4))
+        t = int(h * 0.55)                                              # warning triangle
+        tx, ty = x0 + S(20), y + (h - t) // 2
+        d.polygon([(tx, ty + t), (tx + t * 0.58, ty), (tx + t * 1.16, ty + t)], outline=ink, width=S(4))
+        d.line([tx + t * 0.58, ty + t * 0.35, tx + t * 0.58, ty + t * 0.65], fill=ink, width=S(4))
+        d.ellipse([tx + t * 0.58 - S(3), ty + t * 0.75, tx + t * 0.58 + S(3), ty + t * 0.75 + S(6)], fill=ink)
+        name = ALERTS_ES.get(ev, ev)
+        if k == 1 and len(alerts) > 2:
+            name += f" (+{len(alerts) - 2})"
+        until = until_txt(end, now) if end else ""
+        uf = f(FONT_B, max(S(20), int(h * (0.34 if len(shown) == 1 else 0.48))))
+        af = f(FONT_B, max(S(22), int(h * (0.42 if len(shown) == 1 else 0.62))))
+        d.text((x1 - S(20) - d.textlength(until, font=uf), y + (h - uf.size) // 2 - S(2)), until, font=uf, fill=ink)
+        xn = tx + t * 1.16 + S(18)
+        room = x1 - S(20) - d.textlength(until, font=uf) - S(16) - xn
+        while d.textlength(name, font=af) > room and af.size > S(18):
+            af = f(FONT_B, af.size - 1)
+        d.text((xn, y + (h - af.size) // 2 - S(3)), name, font=af, fill=ink)
 
 
 def until_txt(end, now):
