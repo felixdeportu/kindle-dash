@@ -160,14 +160,34 @@ def demo_data(now):
     }
 
 
+def get_json(url, params, headers=None, tries=4, waits=(10, 30, 60)):
+    """GET a JSON API, retrying when it is slow or down (Open-Meteo sometimes times out for a minute or two)."""
+    import time, requests
+    for n in range(tries):
+        try:
+            r = requests.get(url, params=params, headers=headers, timeout=(10, 30))
+            if r.status_code in (429, 500, 502, 503, 504):
+                raise requests.HTTPError(f"HTTP {r.status_code}")
+            r.raise_for_status()
+            js = r.json()
+            if isinstance(js, dict) and js.get("error"):      # Open-Meteo answers {"error": true, "reason": ...}
+                raise requests.HTTPError(js.get("reason") or "error in reply")
+            return js
+        except (requests.ConnectionError, requests.Timeout, requests.HTTPError) as e:
+            if n == tries - 1:
+                raise
+            wait = waits[min(n, len(waits) - 1)]
+            print(f"{url} failed ({e}); trying again in {wait} s")
+            time.sleep(wait)
+
+
 def live_data(now):
-    import requests
-    w = requests.get("https://api.open-meteo.com/v1/forecast", timeout=20, params={
+    w = get_json("https://api.open-meteo.com/v1/forecast", params={
         "latitude": LAT, "longitude": LON, "temperature_unit": UNITS,
         "current": "temperature_2m,apparent_temperature",
         "hourly": "cloud_cover,precipitation_probability,precipitation,weather_code",
         "daily": "apparent_temperature_max,apparent_temperature_min,weather_code,precipitation_probability_max,precipitation_sum",
-        "timezone": "auto", "forecast_days": 6}).json()
+        "timezone": "auto", "forecast_days": 6})
     c = w["current"]
     # daytime (6 am - 6 pm) average cloud cover per date
     clouds = {}
@@ -244,13 +264,11 @@ def alert_type(event):
 
 def fetch_alerts():
     """Active NWS alerts for this point: [(event, ends datetime or None)], most serious first. [] if none or unavailable."""
-    import requests
     try:
-        r = requests.get("https://api.weather.gov/alerts/active", timeout=20, params={"point": f"{LAT:.4f},{LON:.4f}"},
-                         headers={"User-Agent": "kindle-dash (personal dashboard)", "Accept": "application/geo+json"})
-        r.raise_for_status()
+        js = get_json("https://api.weather.gov/alerts/active", params={"point": f"{LAT:.4f},{LON:.4f}"}, tries=2,
+                      headers={"User-Agent": "kindle-dash (personal dashboard)", "Accept": "application/geo+json"})
         seen, out = set(), []
-        for f_ in r.json().get("features", []):
+        for f_ in js.get("features", []):
             p = f_["properties"]
             if p["event"] in seen or p["event"] in MARINE:
                 continue                          # one line per type; no marine alerts
@@ -266,10 +284,9 @@ def fetch_alerts():
 
 def fetch_air():
     """Air quality + Saharan dust (Open-Meteo / CAMS). Returns None if unavailable."""
-    import requests
     try:
-        r = requests.get("https://air-quality-api.open-meteo.com/v1/air-quality", timeout=20, params={
-            "latitude": LAT, "longitude": LON, "current": "us_aqi,dust", "timezone": "auto"}).json()
+        r = get_json("https://air-quality-api.open-meteo.com/v1/air-quality", tries=2, params={
+            "latitude": LAT, "longitude": LON, "current": "us_aqi,dust", "timezone": "auto"})
         c = r["current"]
         return {"aqi": c.get("us_aqi"), "dust": c.get("dust")}
     except Exception as e:
