@@ -23,6 +23,7 @@ jobs:
       - run: sudo apt-get install -y -q fonts-dejavu-core
       - run: pip install pillow requests
       - name: Build page
+        id: build
         env:
           TZ: ${{ vars.DASH_TZ || 'America/Puerto_Rico' }}
           DASH_LAT: ${{ vars.DASH_LAT }}
@@ -32,8 +33,14 @@ jobs:
         run: |
           mkdir -p site
           cp -r page/. site/
-          python kindle_dash.py --model "${{ vars.DASH_MODEL || 'pw1' }}" --out site/weather.png
+          # If the weather service is still down after the retries, don't fail the run:
+          # skip publishing so the Kindle keeps the last good image, and the next run tries again.
+          if ! python kindle_dash.py --model "${{ vars.DASH_MODEL || 'pw1' }}" --out site/weather.png; then
+            echo "::warning::Weather service did not answer; keeping the previous image"
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          fi
       - name: Publish to Surge (plain http:// for the Kindle)
+        if: steps.build.outputs.skip != '1'
         env:
           SURGE_LOGIN: ${{ secrets.SURGE_LOGIN }}
           SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
